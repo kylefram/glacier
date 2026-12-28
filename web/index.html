@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Glacier Simulator</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path d='M8 1l6 9-6 5-6-5z' fill='%2386d3f2'/></svg>">
+  <link rel="stylesheet" href="/src/style.css">
+</head>
+<body>
+  <canvas id="view" aria-label="The planet from above your glacier. Click a hexagon to extend your path, or drag to look around."></canvas>
+  <canvas id="marks" aria-hidden="true"></canvas>
+  <button id="recenter" type="button" hidden>Re-center</button>
+
+  <section id="status" class="panel" aria-label="Status">
+    <h1 id="era"></h1>
+    <p id="age"></p>
+    <div class="scales">
+      <label for="heat">Heat</label><progress id="heat" max="1" value="0"></progress>
+      <label for="water">Water</label><progress id="water" max="1" value="0"></progress>
+      <label for="life">Life</label><progress id="life" max="1" value="0"></progress>
+      <label for="volcanism">Volcanism</label><progress id="volcanism" max="1" value="0"></progress>
+    </div>
+    <div id="river-age">
+      <label for="until-ice">Until the ice age</label>
+      <progress id="until-ice" max="1" value="0"></progress>
+    </div>
+    <dl>
+      <dt>You are a</dt><dd id="form"></dd>
+      <dt>Time per hexagon</dt><dd id="speed"></dd>
+      <dt>At top speed</dt><dd id="top-speed"></dd>
+      <dt>Length</dt><dd id="length"></dd>
+      <dt>Turn wait</dt><dd id="turn-gap"></dd>
+    </dl>
+    <small>Length is in hexagons. Turn wait is how many you must cross between turns.</small>
+  </section>
+
+  <section class="panel" id="absorbed" aria-label="Pickups">
+    <h2>Absorb</h2>
+    <ul id="legend"></ul>
+  </section>
+
+  <section class="panel" id="map-panel" aria-label="Map">
+    <canvas id="map" width="1200" height="600" aria-label="Planet map. Click a hexagon to extend your path."></canvas>
+    <p>Click a light pink hexagon to extend your path, or a numbered one to cut it back. Drag to look around, scroll to zoom, M for a big map. Orange magma melts one width. You keep moving while the game is closed.</p>
+    <div>
+      <span id="arrival"></span>
+      <button id="clear" type="button">Clear path</button>
+      <button id="resize" type="button">Open map</button>
+    </div>
+  </section>
+
+  <div id="options" class="panel">
+    <label><input id="flash" type="checkbox"> Flash skin</label>
+    <label id="dev" hidden><input id="fast" type="checkbox"> Extra fast (dev)</label>
+  </div>
+
+  <p id="toast" role="status"></p>
+
+  <dialog id="end" aria-labelledby="end-title">
+    <h2 id="end-title"></h2>
+    <p id="summary"></p>
+    <form method="dialog" id="next"></form>
+  </dialog>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
