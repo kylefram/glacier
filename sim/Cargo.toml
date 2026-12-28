@@ -9,7 +9,9 @@ description = "Glacier Simulator game rules"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-glam = "0.34"
+glam = { version = "0.34", features = ["serde"] }
+postcard = { version = "1", features = ["use-std"] }
+serde = { version = "1", features = ["derive"] }
 noise = { version = "0.9", default-features = false }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

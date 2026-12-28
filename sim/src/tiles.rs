@@ -3,19 +3,18 @@
 //! of points that makes; `Tiles` is a coarse one read as hexagons, one around each point.
 
 use crate::glacier::Steer;
+pub use crate::params::tiles::*;
 use glam::{Mat3, Vec3};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
+use std::sync::OnceLock;
 
-/// Tiles along each side of a base triangle: 30 n² + 2 tiles, always 12 of them pentagons.
-/// `planet::DETAIL` must be a multiple of this.
-pub const TILES_PER_SIDE: usize = 24;
+pub const TILE_COUNT: usize = 30 * TILES_PER_SIDE.pow(2) + 2;
 /// Average distance between neighbouring centres, in planet radii. Sizes, speeds and distances
 /// in the rules are multiples of this, so planets can have more hexagons without retuning.
-pub const TILE_WIDTH: f32 = 0.6955 / TILES_PER_SIDE as f32;
+pub const TILE_WIDTH: f32 = SPACING / TILES_PER_SIDE as f32;
 
-/// How far ahead a straight line can be picked in one go.
-const LONGEST_RAY: usize = 30;
-const STEERS: [Steer; 3] = [Steer::Left, Steer::Straight, Steer::Right];
+pub const STEERS: [Steer; 3] = [Steer::Left, Steer::Straight, Steer::Right];
 
 /// The 60 base triangles, counter-clockwise from outside, each starting at a pentagon's centre.
 fn base_triangles() -> Vec<[Vec3; 3]> {
@@ -63,9 +62,10 @@ fn base_triangles() -> Vec<[Vec3; 3]> {
 /// Points spread evenly over the sphere, joined into triangles.
 pub struct Grid {
     n: usize,
-    faces: Vec<[Vec3; 3]>,
+    /// Five for each pentagon in turn, each starting with the pentagon's centre.
+    pub faces: Vec<[Vec3; 3]>,
     /// Turns a direction into its weights on a face's three corners.
-    to_weights: Vec<Mat3>,
+    pub to_weights: Vec<Mat3>,
     /// Unit direction of every point. Points on the edge of a face appear once per face.
     pub dirs: Vec<Vec3>,
 }
@@ -100,28 +100,6 @@ impl Grid {
     fn index(&self, face: usize, i: usize, j: usize) -> usize {
         let per_face = (self.n + 1) * (self.n + 2) / 2;
         face * per_face + i * (2 * self.n + 3 - i) / 2 + j
-    }
-
-    /// The centre of the base pentagon each point belongs to, in the order of `dirs`.
-    pub fn pentagon_centres(&self) -> impl Iterator<Item = Vec3> {
-        let per_face = (self.n + 1) * (self.n + 2) / 2;
-        self.faces
-            .iter()
-            .flat_map(move |face| std::iter::repeat_n(face[0], per_face))
-    }
-
-    /// The points of every face that may lie within `radius` of `pos`.
-    pub fn near(&self, pos: Vec3, radius: f32) -> impl Iterator<Item = usize> + use<> {
-        // No point of a face is further than this from the face's middle.
-        const FACE_RADIUS: f32 = 0.41;
-        let reach = (FACE_RADIUS + radius).cos();
-        let per_face = (self.n + 1) * (self.n + 2) / 2;
-        let faces: Vec<usize> = (0..self.faces.len())
-            .filter(|&f| self.faces[f].iter().sum::<Vec3>().normalize().dot(pos) > reach)
-            .collect();
-        faces
-            .into_iter()
-            .flat_map(move |f| f * per_face..(f + 1) * per_face)
     }
 
     /// Corners as indices into `dirs`, counter-clockwise seen from outside.
@@ -175,18 +153,40 @@ impl Grid {
     }
 }
 
+/// Hashes tile numbers. The standard hasher guards against attackers, at several times the cost.
+#[derive(Default)]
+pub struct TileHasher(u64);
+
+impl Hasher for TileHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, _: &[u8]) {
+        unreachable!("only for usize")
+    }
+    fn write_usize(&mut self, tile: usize) {
+        self.0 = (tile as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+}
+
 /// The hexagons glaciers travel across, and 12 pentagons, which are impassable peaks.
 pub struct Tiles {
-    grid: Grid,
+    pub grid: Grid,
     /// The tile at each point of `grid`.
-    tile_of: Vec<usize>,
+    pub tile_of: Vec<usize>,
     pub centres: Vec<Vec3>,
     /// Neighbours of each tile, counter-clockwise seen from outside.
     pub neighbours: Vec<Vec<usize>>,
 }
 
 impl Tiles {
-    pub fn new() -> Self {
+    /// All planets have the same tiles, so they are only worked out once.
+    pub fn shared() -> &'static Self {
+        static TILES: OnceLock<Tiles> = OnceLock::new();
+        TILES.get_or_init(Self::new)
+    }
+
+    fn new() -> Self {
         let grid = Grid::new(TILES_PER_SIDE);
         let mut centres = Vec::new();
         let mut known = HashMap::new();
@@ -225,11 +225,52 @@ impl Tiles {
         }
     }
 
+    /// The three tiles around any direction, each with its share. The shares add up to 1.
+    pub fn around(&self, dir: Vec3) -> [(usize, f32); 3] {
+        let points = self.grid.around(dir);
+        points.map(|(point, share)| (self.tile_of[point], share))
+    }
+
     /// The tile that covers this direction.
     pub fn at(&self, dir: Vec3) -> usize {
-        let around = self.grid.around(dir);
+        let around = self.around(dir);
         let nearest = around.iter().max_by(|a, b| a.1.total_cmp(&b.1));
-        self.tile_of[nearest.expect("three points").0]
+        nearest.expect("three tiles").0
+    }
+
+    /// The tile that covers this direction, and every tile centred within `radius` of it.
+    pub fn within(&self, dir: Vec3, radius: f32) -> Vec<usize> {
+        let mut found = vec![self.at(dir)];
+        let mut known: HashSet<usize, BuildHasherDefault<TileHasher>> = HashSet::default();
+        known.insert(found[0]);
+        let mut next = 0;
+        while next < found.len() {
+            for &tile in &self.neighbours[found[next]] {
+                if self.centres[tile].distance(dir) < radius && known.insert(tile) {
+                    found.push(tile);
+                }
+            }
+            next += 1;
+        }
+        found
+    }
+
+    /// The tiles 0, 1, 2 and so on up to `steps` hexagons from a tile, ring by ring.
+    pub fn rings(&self, centre: usize, steps: usize) -> Vec<Vec<usize>> {
+        let mut rings = vec![vec![centre]];
+        for step in 0..steps {
+            let mut next = Vec::new();
+            for &tile in &rings[step] {
+                for &t in &self.neighbours[tile] {
+                    let known = rings[step.saturating_sub(1)..].iter().flatten();
+                    if !known.chain(&next).any(|&k| k == t) {
+                        next.push(t);
+                    }
+                }
+            }
+            rings.push(next);
+        }
+        rings
     }
 
     pub fn is_peak(&self, tile: usize) -> bool {
@@ -257,60 +298,16 @@ impl Tiles {
         ring[(back + turn) % ring.len()]
     }
 
-    /// Whether a glacier may leave this way. A peak straight ahead allows a turn at any time.
-    pub fn is_open(&self, from: usize, tile: usize, steer: Steer, can_turn: bool) -> bool {
-        let peak = |steer| self.is_peak(self.exit(from, tile, steer));
-        !peak(steer) && (steer == Steer::Straight || can_turn || peak(Steer::Straight))
-    }
-
     /// The way out of `tile` that leads to `to`, if there is one.
     pub fn steer_to(&self, from: usize, tile: usize, to: usize) -> Option<Steer> {
         STEERS
             .into_iter()
             .find(|&steer| self.exit(from, tile, steer) == to)
     }
-
-    /// The straight lines open to a glacier leaving `tile`: at most one turn, then straight on.
-    pub fn rays(&self, from: usize, tile: usize, can_turn: bool) -> Vec<Vec<usize>> {
-        let ray = |steer| {
-            let mut ray = vec![self.exit(from, tile, steer)];
-            let mut before = tile;
-            while ray.len() < LONGEST_RAY {
-                let last = ray[ray.len() - 1];
-                let next = self.exit(before, last, Steer::Straight);
-                if self.is_peak(next) {
-                    break;
-                }
-                before = last;
-                ray.push(next);
-            }
-            ray
-        };
-        STEERS
-            .into_iter()
-            .filter(|&steer| self.is_open(from, tile, steer, can_turn))
-            .map(ray)
-            .collect()
-    }
-
-    /// The corners of a tile, counter-clockwise.
-    pub fn corners(&self, tile: usize) -> impl Iterator<Item = Vec3> {
-        let ring = &self.neighbours[tile];
-        (0..ring.len()).map(move |i| {
-            let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
-            (self.centres[tile] + self.centres[a] + self.centres[b]).normalize()
-        })
-    }
-}
-
-impl Default for Tiles {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 /// An exact key for a direction, treating -0 and 0 as equal.
-pub fn bits(dir: Vec3) -> [u32; 3] {
+fn bits(dir: Vec3) -> [u32; 3] {
     dir.to_array().map(|x| (x + 0.0).to_bits())
 }
 
@@ -320,11 +317,11 @@ mod tests {
 
     #[test]
     fn the_planet_is_hexagons_and_twelve_pentagons() {
-        let tiles = Tiles::new();
+        let tiles = Tiles::shared();
         let count = |sides| tiles.neighbours.iter().filter(|n| n.len() == sides).count();
         assert_eq!(
             (count(6), count(5), tiles.centres.len()),
-            (17_270, 12, 17_282)
+            (TILE_COUNT - 12, 12, TILE_COUNT)
         );
         let mut total = 0.0;
         let mut links = 0.0;
@@ -337,7 +334,7 @@ mod tests {
                 let after = tiles.centres[ring[(i + 1) % ring.len()]];
                 let turn = tiles.centres[next].cross(after).dot(tiles.centres[tile]);
                 assert!(turn > 0.0, "neighbours run counter-clockwise");
-                total += tiles.centres[tile].angle_between(tiles.centres[next]);
+                total += tiles.centres[tile].distance(tiles.centres[next]);
                 links += 1.0;
             }
         }
@@ -346,7 +343,7 @@ mod tests {
 
     #[test]
     fn exits_lead_left_straight_and_right() {
-        let tiles = Tiles::new();
+        let tiles = Tiles::shared();
         for tile in (0..tiles.centres.len()).filter(|&t| !tiles.is_peak(t)) {
             for &from in &tiles.neighbours[tile] {
                 let here = tiles.centres[tile];
@@ -360,21 +357,6 @@ mod tests {
                 assert!(bearing(Steer::Straight).abs() < 20.0);
                 assert!((35.0..85.0).contains(&bearing(Steer::Left)));
                 assert!((35.0..85.0).contains(&-bearing(Steer::Right)));
-            }
-        }
-    }
-
-    #[test]
-    fn there_is_always_a_way_on() {
-        let tiles = Tiles::new();
-        for tile in (0..tiles.centres.len()).filter(|&t| !tiles.is_peak(t)) {
-            for &from in &tiles.neighbours[tile] {
-                let open = |can_turn| {
-                    STEERS
-                        .iter()
-                        .any(|&s| tiles.is_open(from, tile, s, can_turn))
-                };
-                assert!(open(false) && open(true));
             }
         }
     }
@@ -398,50 +380,47 @@ mod tests {
     }
 
     #[test]
-    fn near_misses_no_points() {
+    fn triangles_face_outward() {
         let grid = Grid::new(24);
-        let mut rng = crate::Rng::new(8);
-        for _ in 0..200 {
-            let mut axis = || rng.between(-1.0, 1.0);
-            let pos = Vec3::new(axis(), axis(), axis()).normalize();
-            let near: std::collections::HashSet<usize> = grid.near(pos, 0.05).collect();
-            assert!(near.len() < grid.dirs.len() / 3);
-            for (i, dir) in grid.dirs.iter().enumerate() {
-                assert!(dir.angle_between(pos) > 0.05 || near.contains(&i));
-            }
+        for t in grid.triangles() {
+            let [a, b, c] = t.map(|i| grid.dirs[i]);
+            assert!((b - a).cross(c - a).dot(a) > 0.0);
         }
+    }
+
+    #[test]
+    fn within_finds_every_tile_in_range() {
+        let tiles = Tiles::shared();
+        let mut rng = crate::Rng::new(8);
+        for _ in 0..20 {
+            let mut axis = || rng.between(-1.0, 1.0);
+            let dir = Vec3::new(axis(), axis(), axis()).normalize();
+            let radius = 3.5 * TILE_WIDTH;
+            let mut found = tiles.within(dir, radius);
+            found.sort();
+            let near = |&t: &usize| tiles.centres[t].distance(dir) < radius;
+            assert!(found.iter().copied().eq((0..TILE_COUNT).filter(near)));
+        }
+    }
+
+    #[test]
+    fn rings_close_around_a_tile() {
+        let tiles = Tiles::shared();
+        let centre = tiles.at(Vec3::new(0.3, 0.5, 0.8).normalize());
+        let sizes: Vec<usize> = tiles.rings(centre, 5).iter().map(Vec::len).collect();
+        assert_eq!(sizes, [1, 6, 12, 18, 24, 30]);
     }
 
     #[test]
     fn every_direction_belongs_to_the_nearest_tile() {
-        let tiles = Tiles::new();
+        let tiles = Tiles::shared();
         for (tile, &centre) in tiles.centres.iter().enumerate() {
             assert_eq!(tiles.at(centre), tile);
-            for corner in tiles.corners(tile) {
+            let ring = &tiles.neighbours[tile];
+            for (i, &a) in ring.iter().enumerate() {
+                let b = ring[(i + 1) % ring.len()];
+                let corner = (centre + tiles.centres[a] + tiles.centres[b]).normalize();
                 assert_eq!(tiles.at(centre.lerp(corner, 0.9).normalize()), tile);
-            }
-        }
-    }
-
-    #[test]
-    fn rays_turn_once_at_most_and_stop_at_peaks() {
-        let tiles = Tiles::new();
-        for tile in (0..tiles.centres.len()).filter(|&t| !tiles.is_peak(t)) {
-            for &from in &tiles.neighbours[tile] {
-                for can_turn in [false, true] {
-                    for ray in tiles.rays(from, tile, can_turn) {
-                        let first = tiles.steer_to(from, tile, ray[0]).expect("a neighbour");
-                        assert!(tiles.is_open(from, tile, first, can_turn));
-                        let (mut from, mut tile) = (tile, ray[0]);
-                        for &next in &ray[1..] {
-                            assert_eq!(tiles.steer_to(from, tile, next), Some(Steer::Straight));
-                            (from, tile) = (tile, next);
-                        }
-                        assert!(ray.iter().all(|&t| !tiles.is_peak(t)));
-                        let ahead = tiles.exit(from, tile, Steer::Straight);
-                        assert!(ray.len() == LONGEST_RAY || tiles.is_peak(ahead));
-                    }
-                }
             }
         }
     }

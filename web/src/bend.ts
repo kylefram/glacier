@@ -103,15 +103,22 @@ export function bendPoint(dir: THREE.Vector3, height: number): THREE.Vector3 {
     .addScaledVector(side, (radius + height) * Math.sin(phi));
 }
 
-/** The planet direction under a ray, or undefined if it meets the sky. */
-export function pick(ray: THREE.Ray): THREE.Vector3 | undefined {
+/** The planet direction under a ray, or undefined if it meets the sky. `height` gives the drawn
+ *  height of the ground at a direction. */
+export function pick(ray: THREE.Ray, height: (dir: THREE.Vector3) => number): THREE.Vector3 | undefined {
   const at = bendUniforms.bendAt.value;
   const radius = bendUniforms.bendRadius.value;
   const centre = at.clone().multiplyScalar(1 - radius);
-  const from = ray.intersectSphere(new THREE.Sphere(centre, radius), new THREE.Vector3())?.sub(centre);
-  if (!from) return undefined;
-  const angle = from.angleTo(at) * radius;
-  if (angle > Math.PI) return undefined; // past the far side of the planet
-  const side = from.projectOnPlane(at).normalize();
-  return at.clone().multiplyScalar(Math.cos(angle)).addScaledVector(side, Math.sin(angle)).normalize();
+  let found: THREE.Vector3 | undefined;
+  // Hills shift what is under the pointer, so aim again at the height found there.
+  for (let tries = 0, up = 0; tries < 4; tries++) {
+    const from = ray.intersectSphere(new THREE.Sphere(centre, radius + up), new THREE.Vector3())?.sub(centre);
+    if (!from) return found;
+    const angle = from.angleTo(at) * radius;
+    if (angle > Math.PI) return undefined; // past the far side of the planet
+    const side = from.projectOnPlane(at).normalize();
+    found = at.clone().multiplyScalar(Math.cos(angle)).addScaledVector(side, Math.sin(angle)).normalize();
+    up = height(found);
+  }
+  return found;
 }

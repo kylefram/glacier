@@ -1,132 +1,113 @@
 import { Vector3 } from "three";
 import type { Game } from "../pkg/sim.js";
-import { type Board, MAGMA } from "./board";
-import { PATH, PICKUPS } from "./look";
+import type { Board } from "./board";
+import { FLASH, LEVELS, PATH, PRIZES, readPrizes, type Rival } from "./look";
 
-/** Pointing this close to a pickable hexagon, in pixels, is close enough. */
-const SNAP = 20;
+/** The view the map is drawn for: the glacier in the middle, travelling up. */
+interface Frame { at: Vector3; ahead: Vector3; right: Vector3 }
 
-// Longitude runs left to right and latitude bottom to top, with north along +y.
-function toDirection(x: number, y: number): [number, number, number] {
-  const lon = (x - 0.5) * 2 * Math.PI;
-  const lat = (0.5 - y) * Math.PI;
-  return [Math.cos(lat) * Math.cos(lon), Math.sin(lat), -Math.cos(lat) * Math.sin(lon)];
+/** Where a direction is on the map, from -1 to 1 across and up. Areas stay true, and the far side
+ *  of the planet lies around the rim. */
+function toMap(d: Vector3, { at, ahead, right }: Frame): [number, number] {
+  const [x, y, z] = [d.dot(right), d.dot(ahead), d.dot(at)];
+  const scale = Math.sqrt((1 - Math.min(z, 1)) / 2) / (Math.hypot(x, y) || 1);
+  return [x * scale, y * scale];
 }
 
-function toMap(d: Vector3): [number, number] {
-  return [Math.atan2(-d.z, d.x) / (2 * Math.PI) + 0.5, 0.5 - Math.asin(Math.max(-1, Math.min(1, d.y))) / Math.PI];
+/** The direction at a place on the map: how far right, ahead and up it is for the glacier. */
+function fromMap(x: number, y: number): Vector3 {
+  const far = Math.min(x * x + y * y, 1);
+  const spread = 2 * Math.sqrt(1 - far);
+  return new Vector3(x * spread, y * spread, 1 - 2 * far);
 }
 
-/** The 2D map. Click a hexagon to pick it, or drag to pick them one after another. */
+/** The whole planet at a glance, turned the way the glacier travels. */
 export class PlanetMap {
   private ctx: CanvasRenderingContext2D;
   private land = document.createElement("canvas");
-  /** Which hexagon covers each pixel, and whether the pixel is on its edge. */
-  private tiles: Uint32Array;
-  private edges: Uint8Array;
+  /** The direction of each pixel for the glacier, and which hexagon that is. */
+  private directions: Float32Array;
+  private tiles: Uint32Array = new Uint32Array();
+  private frame: Frame = { at: new Vector3(), ahead: new Vector3(), right: new Vector3() };
   private painted = -1;
 
-  constructor(
-    private canvas: HTMLCanvasElement,
-    game: Game,
-    private board: Board,
-    select: (tile: number) => void,
-    recenter: () => void,
-  ) {
+  constructor(private canvas: HTMLCanvasElement, private game: Game, private board: Board) {
     this.ctx = canvas.getContext("2d")!;
-    const { width, height } = canvas;
-    this.land.width = width;
-    this.land.height = height;
-    const directions = new Float32Array(width * height * 3);
-    for (let i = 0; i < width * height; i++) {
-      directions.set(toDirection(((i % width) + 0.5) / width, (Math.floor(i / width) + 0.5) / height), i * 3);
+    const { width } = canvas;
+    this.land.width = this.land.height = width;
+    this.directions = new Float32Array(width * width * 3);
+    for (let i = 0; i < width * width; i++) {
+      fromMap((((i % width) + 0.5) / width) * 2 - 1, 1 - ((Math.floor(i / width) + 0.5) / width) * 2).toArray(this.directions, i * 3);
     }
-    this.tiles = game.tiles_at(directions);
-    this.edges = Uint8Array.from(this.tiles, (tile, i) =>
-      Number(tile !== this.tiles[i + 1] || tile !== (this.tiles[i + width] ?? tile)));
+  }
 
-    const under = (e: PointerEvent): number => {
-      const dir = new Vector3(...toDirection(e.offsetX / canvas.clientWidth, e.offsetY / canvas.clientHeight));
-      return board.aim(dir, (SNAP / canvas.clientWidth) * 2 * Math.PI);
-    };
-    let pressed = false;
-    canvas.onpointerdown = (e) => {
-      canvas.setPointerCapture(e.pointerId);
-      pressed = true;
-      const tile = under(e);
-      if (tile === game.tile) recenter();
-      else select(tile);
-    };
-    canvas.onpointermove = (e) => {
-      const tile = under(e);
-      if (!pressed) board.hover(tile);
-      else if (!board.path.includes(tile) && board.canAdd(tile)) select(tile);
-    };
-    canvas.onpointerup = canvas.onpointercancel = () => (pressed = false);
-    canvas.onpointerleave = () => board.hover(undefined);
+  /** Turns the map once the glacier has moved or turned enough to see. */
+  private turn(at: Vector3, heading: Vector3) {
+    if (this.frame.at.distanceTo(at) < 0.01 && this.frame.ahead.distanceTo(heading) < 0.05) return;
+    const ahead = heading.clone().projectOnPlane(at).normalize();
+    this.frame = { at: at.clone(), ahead, right: ahead.clone().cross(at) };
+    this.tiles = this.game.tiles_around(this.directions, new Float32Array(at.toArray()), new Float32Array(ahead.toArray()));
+    this.painted = -1;
   }
 
   private paint() {
     if (this.painted === this.board.version) return;
     this.painted = this.board.version;
-    const { width, height } = this.land;
-    const image = new ImageData(width, height);
-    const pixels = new Uint32Array(image.data.buffer);
-    const { data, centres } = this.board;
-    // Hexagons are only a few pixels wide here, so their edges are drawn lightly.
-    const shades = [1, 0.9].map((shade) => centres.map((_, tile) => {
-      const pink = (data[tile * 4 + 3] % MAGMA) / 127;
-      const mix = (k: number, path: number) => (data[tile * 4 + k] * (1 - pink) + path * 255 * pink) * shade;
-      return 0xff000000 + (mix(2, PATH.b) << 16) + (mix(1, PATH.g) << 8) + Math.floor(mix(0, PATH.r));
-    }));
-    for (let i = 0; i < pixels.length; i++) pixels[i] = shades[this.edges[i]][this.tiles[i]];
+    const image = new ImageData(this.land.width, this.land.height);
+    const { data } = this.board;
+    this.tiles.forEach((tile, i) => {
+      const [kind, level] = [data[tile * 4], data[tile * 4 + 1] / (LEVELS - 1)];
+      const [low, high] = [FLASH.low[kind], FLASH.high[kind]];
+      image.data[i * 4] = (low.r + (high.r - low.r) * level) * 255;
+      image.data[i * 4 + 1] = (low.g + (high.g - low.g) * level) * 255;
+      image.data[i * 4 + 2] = (low.b + (high.b - low.b) * level) * 255;
+      image.data[i * 4 + 3] = 255;
+    });
     this.land.getContext("2d")!.putImageData(image, 0, 0);
   }
 
-  draw(pos: Vector3, heading: Vector3) {
+  /** `focus` is the point in view, which may not be the glacier. */
+  draw(pos: Vector3, heading: Vector3, focus: Vector3, rivals: Rival[], mass: number) {
+    this.turn(pos, heading);
     this.paint();
     const { ctx } = this;
-    const { width, height } = this.canvas;
-    ctx.drawImage(this.land, 0, 0);
-    // Canvas pixels per pixel on screen, so marks keep their size when the map is enlarged.
+    const { width } = this.canvas;
+    const middle = width / 2;
+    // Canvas pixels per pixel on screen.
     const px = width / (this.canvas.clientWidth || width);
+    ctx.clearRect(0, 0, width, width);
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(middle, middle, middle, 0, 2 * Math.PI);
+    ctx.clip();
+    ctx.drawImage(this.land, 0, 0);
+    ctx.restore();
+    const spot = (d: Vector3): [number, number] => {
+      const [x, y] = toMap(d, this.frame);
+      return [middle * (1 + x), middle * (1 - y)];
+    };
     const dot = (d: Vector3, radius: number, color: string) => {
-      const [x, y] = toMap(d);
       ctx.fillStyle = color;
       ctx.beginPath();
-      ctx.arc(x * width, y * height, radius * px, 0, 2 * Math.PI);
+      ctx.arc(...spot(d), radius * px, 0, 2 * Math.PI);
       ctx.fill();
     };
-
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.font = `${12 * px}px system-ui, sans-serif`;
-    for (const tile of this.board.peaks) {
-      const [x, y] = toMap(this.board.centres[tile]);
-      ctx.fillText("⛰️", x * width, y * height);
-    }
-    for (const { kind, size, signal, pos: at } of this.board.pickups) {
-      if (signal <= 0) continue; // only what the glacier can sense
-      const radius = 3 * Math.sqrt(size);
-      dot(at, radius + 1, "#1d2433");
-      dot(at, radius, PICKUPS[kind].color);
-    }
-    // Hexagons are too small to number one by one.
-    if (this.canvas.clientWidth > 700) {
-      ctx.font = `bold ${11 * px}px system-ui, sans-serif`;
-      ctx.lineWidth = 3 * px;
-      ctx.strokeStyle = "#1d2433";
-      ctx.fillStyle = "#ffffff";
-      const planned = [...this.board.path, ...this.board.preview];
-      planned.forEach((tile, i) => {
-        if ((i + 1) % 10 && i + 1 !== planned.length) return;
-        const [x, y] = toMap(this.board.centres[tile]);
-        ctx.strokeText(String(i + 1), x * width, y * height);
-        ctx.fillText(String(i + 1), x * width, y * height);
-      });
-    }
-    dot(pos, 6, "#1d2433");
-    dot(pos, 4.5, "#86d3f2");
-    dot(pos.clone().addScaledVector(heading, 0.06).normalize(), 2.5, "#1d2433");
+    for (const { kind, pos: at } of readPrizes(this.game, pos, 0)) dot(at, 2, PRIZES[kind].color); // what it senses
+    for (const tile of this.board.path) dot(this.board.centre(tile), 1, `#${PATH.getHexString()}`);
+    for (const rival of rivals) dot(rival.pos, 3, rival.mass > mass ? "#ff6a5a" : "#7be08c");
+    // The glacier, pointing the way it travels.
+    ctx.beginPath();
+    for (const [x, y] of [[0, -8], [5, 5], [-5, 5]]) ctx.lineTo(middle + x * px, middle + y * px);
+    ctx.closePath();
+    ctx.fillStyle = "#86d3f2";
+    ctx.strokeStyle = "#1d2433";
+    ctx.lineWidth = 2 * px;
+    ctx.stroke();
+    ctx.fill();
+    if (focus.distanceTo(pos) < 0.03) return;
+    ctx.strokeStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.arc(...spot(focus), 7 * px, 0, 2 * Math.PI);
+    ctx.stroke();
   }
 }

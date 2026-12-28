@@ -8,59 +8,39 @@
   <link rel="stylesheet" href="/src/style.css">
 </head>
 <body>
-  <canvas id="view" aria-label="The planet from above your glacier. Click a hexagon to extend your path, or drag to look around."></canvas>
+  <canvas id="view" aria-label="The planet from above your glacier. Click a hexagon to lead your path there, or drag to look around."></canvas>
   <canvas id="marks" aria-hidden="true"></canvas>
-  <button id="recenter" type="button" hidden>Re-center</button>
+  <div id="glow" aria-hidden="true"></div>
+  <button id="recenter" class="round" type="button" aria-label="Look at your glacier" hidden>⌖</button>
 
-  <section id="status" class="panel" aria-label="Status">
-    <h1 id="era"></h1>
-    <p id="age"></p>
-    <div class="scales">
-      <label for="heat">Heat</label><progress id="heat" max="1" value="0"></progress>
-      <label for="water">Water</label><progress id="water" max="1" value="0"></progress>
-      <label for="life">Life</label><progress id="life" max="1" value="0"></progress>
-      <label for="volcanism">Volcanism</label><progress id="volcanism" max="1" value="0"></progress>
-    </div>
-    <div id="river-age">
-      <label for="until-ice">Until the ice age</label>
-      <progress id="until-ice" max="1" value="0"></progress>
-    </div>
-    <dl>
-      <dt>You are a</dt><dd id="form"></dd>
-      <dt>Time per hexagon</dt><dd id="speed"></dd>
-      <dt>At top speed</dt><dd id="top-speed"></dd>
-      <dt>Length</dt><dd id="length"></dd>
-      <dt>Turn wait</dt><dd id="turn-gap"></dd>
-    </dl>
-    <small>Length is in hexagons. Turn wait is how many you must cross between turns.</small>
-  </section>
+  <button id="map-button" type="button" aria-label="Open the full map">
+    <canvas id="map" width="300" height="300" aria-hidden="true"></canvas>
+  </button>
 
-  <section class="panel" id="absorbed" aria-label="Pickups">
-    <h2>Absorb</h2>
-    <ul id="legend"></ul>
-  </section>
+  <div id="glacier" role="meter" aria-label="Width of your glacier, in hexagons"><i></i><b id="widths"></b></div>
 
-  <section class="panel" id="map-panel" aria-label="Map">
-    <canvas id="map" width="1200" height="600" aria-label="Planet map. Click a hexagon to extend your path."></canvas>
-    <p>Click a light pink hexagon to extend your path, or a numbered one to cut it back. Drag to look around, scroll to zoom, M for a big map. Orange magma melts one width. You keep moving while the game is closed.</p>
-    <div>
-      <span id="arrival"></span>
-      <button id="clear" type="button">Clear path</button>
-      <button id="resize" type="button">Open map</button>
-    </div>
-  </section>
-
-  <div id="options" class="panel">
-    <label><input id="flash" type="checkbox"> Flash skin</label>
-    <label id="dev" hidden><input id="fast" type="checkbox"> Extra fast (dev)</label>
+  <div id="planet">
+    <span id="sun" aria-hidden="true"></span>
+    <div id="thermometer" role="meter" aria-label="Heat of the planet" aria-valuemin="0" aria-valuemax="100"><i><b id="mercury"></b></i><span id="snows">❄️</span><span id="boils">♨️</span></div>
+    <span id="trend"></span>
   </div>
 
-  <p id="toast" role="status"></p>
+  <div id="path">
+    <span id="arrival"></span>
+    <button id="clear" class="round" type="button" aria-label="Clear the path">✕</button>
+  </div>
+  <button id="close-map" class="round" type="button" aria-label="Close the map">✕</button>
 
-  <dialog id="end" aria-labelledby="end-title">
-    <h2 id="end-title"></h2>
-    <p id="summary"></p>
-    <form method="dialog" id="next"></form>
+  <div id="options">
+    <button id="fast" class="round" type="button" aria-label="Extra fast, for developers" aria-pressed="false" hidden>⏩</button>
+    <button id="skin" class="round" type="button" aria-label="Change the look">🎨</button>
+  </div>
+
+  <progress id="loading" max="1" value="0" aria-label="Catching up with your planet"></progress>
+
+  <dialog id="end" aria-label="Your glacier is gone">
+    <p id="fate"></p>
+    <button id="again" class="round" type="button" aria-label="Begin again on a new planet">↻</button>
   </dialog>
 
   <script type="module" src="/src/main.ts"></script>

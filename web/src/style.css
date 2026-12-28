@@ -3,46 +3,42 @@
 body { margin: 0; height: 100vh; overflow: hidden; background: #05080f; }
 #view, #marks { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
 #view { cursor: pointer; touch-action: none; }
-#marks { pointer-events: none; }
-#recenter { position: fixed; bottom: 16px; left: 50%; translate: -50%; }
-h1, h2, p, dl, ul { margin: 0; padding: 0; }
-h1 { font-size: 18px; }
-h2 { font-size: 14px; }
-.panel { position: fixed; padding: 12px; border-radius: 8px; background: #0a121dd9; }
-#status { top: 16px; left: 16px; width: 240px; }
-#status label { display: block; margin-top: 8px; }
-progress { width: 100%; accent-color: #86d3f2; }
-.scales { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; align-items: center; margin: 12px 0; }
-#status .scales label { margin: 0; }
-#heat { accent-color: #ffb03b; }
-#water { accent-color: #3f9be0; }
-#life { accent-color: #6fd05a; }
-#volcanism { accent-color: #ff6a3a; }
-dl { display: grid; grid-template-columns: 1fr auto; margin-top: 8px; }
-dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
-#absorbed { top: 16px; right: 16px; width: 250px; }
-#legend { list-style: none; }
-#legend li { display: grid; grid-template-columns: 14px 1fr auto; gap: 0 8px; align-items: center; margin-top: 8px; }
-#legend i { width: 12px; height: 12px; border-radius: 50%; }
-#legend small { grid-column: 2 / 4; color: #a9bfcc; }
-#map-panel { right: 16px; bottom: 16px; width: min(400px, calc(100vw - 32px)); z-index: 1; }
-#map-panel.large { inset: 0; margin: auto; width: min(96vw, calc((100vh - 130px) * 2)); height: fit-content; }
-#map { display: block; width: 100%; border-radius: 4px; cursor: crosshair; touch-action: none; }
-#map-panel p { margin-top: 8px; color: #a9bfcc; font-size: 12px; }
-#status small { color: #a9bfcc; }
-#map-panel div { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 8px; }
-button { font: inherit; padding: 6px 12px; border: 0; border-radius: 6px; background: #86d3f2; color: #05202d; cursor: pointer; }
+#marks, #glow { pointer-events: none; }
+#glow { position: fixed; inset: 0; opacity: 0; background: radial-gradient(ellipse, transparent 45%, var(--glow)); }
+button { font: inherit; padding: 0; border: 0; color: inherit; cursor: pointer; }
 button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
-body:has(#map-panel.large) :is(#status, #absorbed, #options) { display: none; }
-#clear, #resize { flex: none; }
-#arrival { flex: 1; }
-#options { left: 16px; bottom: 16px; padding: 8px 12px; }
-#options label { display: block; }
+.round { width: 40px; height: 40px; border-radius: 50%; background: #05080f80; font-size: 18px; line-height: 1; }
+.round:hover, .round[aria-pressed="true"] { background: #2f7fa3; }
+#recenter { position: fixed; bottom: 72px; left: 50%; translate: -50%; z-index: 1; font-size: 24px; }
+#map-button { position: fixed; top: 16px; left: 16px; width: 150px; height: 150px; border-radius: 50%; background: none; box-shadow: 0 0 0 1px #ffffff40; }
+#map-button:hover { box-shadow: 0 0 0 3px #86d3f2; }
+#map { display: block; width: 100%; height: 100%; border-radius: 50%; }
+/* A hexagon that fills up toward the next width. */
+#glacier { position: fixed; left: 20px; bottom: 20px; width: 72px; height: 82px; display: grid; place-items: center; background: #05080fa0; clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%); }
+#glacier i { position: absolute; left: 0; right: 0; bottom: 0; height: var(--grown); background: linear-gradient(#bfe6f8, #5cb0dc); transition: height 0.4s; }
+#glacier b { position: relative; font-size: 28px; text-shadow: 0 1px 5px #05202d, 0 0 2px #05202d; }
+#planet { position: fixed; right: 20px; top: 20px; width: 60px; display: grid; justify-items: center; gap: 10px; }
+#sun { width: var(--sun); height: var(--sun); border-radius: 50%; background: var(--sunlight); box-shadow: 0 0 16px var(--sunlight); }
+#thermometer { position: relative; width: 34px; height: 150px; }
+#thermometer::after { content: ""; position: absolute; bottom: 0; left: 0; width: 34px; height: 34px; border-radius: 50%; background: var(--heat); border: 3px solid #cfe0ea; }
+#thermometer i { position: absolute; left: 9px; top: 0; bottom: 24px; width: 16px; border: 3px solid #cfe0ea; border-radius: 8px 8px 0 0; background: #1d2b3a; overflow: hidden; }
+#mercury { position: absolute; left: 0; right: 0; bottom: 0; background: var(--heat); }
+#thermometer span { position: absolute; right: 100%; margin-right: -4px; translate: 0 50%; font-size: 14px; }
+#trend { color: var(--heat); font-size: 16px; line-height: 1; }
+#path { position: fixed; left: 50%; bottom: 16px; translate: -50%; display: flex; align-items: center; gap: 10px; font-size: 18px; font-variant-numeric: tabular-nums; text-shadow: 0 1px 6px #000; }
+#options { position: fixed; right: 16px; bottom: 16px; display: flex; gap: 8px; }
+#close-map { position: fixed; top: 16px; left: 16px; }
+#loading { position: fixed; top: 0; left: 0; width: 100%; height: 4px; accent-color: #86d3f2; }
+body.map :is(#map-button, #glacier) { display: none; }
+body:not(.map) #close-map { display: none; }
 [hidden] { display: none !important; }
-#toast { position: fixed; top: 20%; left: 50%; translate: -50%; font-size: 18px; text-shadow: 0 1px 6px #000; }
-dialog { max-width: 420px; border: 0; border-radius: 12px; padding: 24px; background: #0d1826; color: inherit; }
-dialog::backdrop { background: #0008; }
-dialog h2 { font-size: 22px; }
-dialog p { margin: 8px 0 12px; }
-dialog form { display: flex; gap: 8px; }
-@media (max-width: 760px) { #absorbed { display: none; } }
+dialog { border: 0; padding: 24px; background: none; color: inherit; text-align: center; overflow: visible; }
+dialog::backdrop { background: #0009; }
+#fate { margin: 0 0 24px; font-size: 96px; line-height: 1; color: #ff9c8a; }
+#again { width: 72px; height: 72px; font-size: 36px; background: #2f7fa3; }
+@media (max-width: 760px) { #map-button { width: 110px; height: 110px; } }
+
+/* In the wild skin the controls go when nobody touches them. */
+:is(#map-button, #glacier, #planet, #path, #options) { transition: opacity 0.8s; }
+body.idle :is(#map-button, #glacier, #planet, #path, #options):not(:focus-within) { opacity: 0; }
+body.idle #view { cursor: none; }

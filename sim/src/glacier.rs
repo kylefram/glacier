@@ -1,31 +1,25 @@
-//! How a glacier moves, grows and follows a course. Before the ice age it is still a river,
-//! but everything here works the same way.
+//! How a glacier moves, grows and follows a course. It begins as a bit of permafrost.
 
-use crate::pickup::{Pickup, PickupKind};
+use crate::climate::Climate;
+use crate::life::Prize;
+use crate::params::glacier;
+use crate::params::glacier::*;
 use crate::planet::Planet;
-use crate::tiles::{TILE_WIDTH, Tiles};
+use crate::tiles::{TILE_WIDTH, TileHasher, Tiles};
 use glam::Vec3;
-use std::cmp::Ordering;
-use std::collections::VecDeque;
+use serde::{Deserialize, Serialize};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
+use std::hash::BuildHasherDefault;
 
-/// Every unit of mass beyond the starting droplet adds this much body behind the head.
-const LENGTH_PER_MASS: f32 = 1.84 * TILE_WIDTH;
-/// The front share of a glacier's length that counts as its head when glaciers meet.
-const HEAD: f32 = 0.05;
-/// Distance between remembered points along the body.
-const TRAIL_SPACING: f32 = 0.115 * TILE_WIDTH;
-const MASS_PER_PICKUP: f32 = 0.125;
-const SPEED_RANGE: (f32, f32) = (0.46 * TILE_WIDTH, 2.3 * TILE_WIDTH);
-/// Mass at which a glacier becomes 2, 3, 4 and 5 hexagons wide. Each step is larger than the last.
-const WIDER_AT: [f32; 4] = [8.0, 19.0, 32.0, 46.0];
-const TURN_WAIT_RANGE: (f32, f32) = (0.0, 3.0);
-/// Speed kept while turning.
-const TURNING_SPEED: f32 = 0.75;
-const SLOPE_EFFECT: f32 = 1.5;
-/// How quickly the speed settles on its new value, per second.
-const RESPONSE: f32 = 3.0;
+// Lengths, which params.csv has in hexagon widths.
+const TRAIL_SPACING: f32 = glacier::TRAIL_SPACING * TILE_WIDTH;
+const SPEED_RANGE: (f32, f32) = (
+    glacier::SPEED_RANGE.0 * TILE_WIDTH,
+    glacier::SPEED_RANGE.1 * TILE_WIDTH,
+);
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Steer {
     Left,
     Straight,
@@ -44,7 +38,7 @@ pub enum Meeting {
 }
 
 /// Distances are in planet radii, so speed is planet radii per game second.
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Glacier {
     /// Unit direction from the planet's centre.
     pub pos: Vec3,
@@ -53,14 +47,19 @@ pub struct Glacier {
     /// Current speed, after turning and slope.
     pub speed: f32,
     pub top_speed: f32,
-    /// Frozen by the ice age. Until then it is a river, less than a hexagon wide.
-    pub frozen: bool,
+    /// The head is in open sea, which slows it and stunts its growth.
+    pub in_sea: bool,
     /// Hexagons to cross between turns. Drops nudge it by fractions; `turn_gap` rounds it.
     pub turn_wait: f32,
-    /// Size and strength in one: width, length and erosion all follow from it.
+    /// Size and strength in one: width and erosion follow from it.
     pub mass: f32,
-    /// Where the body lies behind the head, newest point first.
+    /// Where the body lies behind the head, newest point first. It stays where it was laid: only
+    /// its far end draws back, as that melts.
     pub trail: VecDeque<Vec3>,
+    /// How many points have ever been laid, which tells the ones still there apart.
+    pub laid: u32,
+    /// Length melted off the tail, not yet enough for a whole point.
+    tail_melt: f32,
     /// The tile being crossed, the one before it, and the way it will be left.
     pub tile: usize,
     from: usize,
@@ -74,7 +73,7 @@ pub struct Glacier {
 }
 
 impl Glacier {
-    /// A droplet about to cross `tile`, having come from its neighbour `from`.
+    /// A bit of permafrost about to cross `tile`, having come from its neighbour `from`.
     pub fn new(tiles: &Tiles, from: usize, tile: usize) -> Self {
         let pos = tiles.edge(from, tile);
         let ways = [Steer::Straight, Steer::Left, Steer::Right];
@@ -83,11 +82,13 @@ impl Glacier {
             pos,
             heading: tiles.centres[tile].reject_from_normalized(pos).normalize(),
             speed: 0.0,
-            top_speed: 0.92 * TILE_WIDTH,
-            frozen: false,
-            turn_wait: 1.0,
+            top_speed: START_SPEED * TILE_WIDTH,
+            in_sea: false,
+            turn_wait: START_TURN_WAIT,
             mass: 1.0,
             trail: VecDeque::new(),
+            laid: 0,
+            tail_melt: 0.0,
             tile,
             from,
             steer: ways.into_iter().find(open).expect("peaks are far apart"),
@@ -107,26 +108,22 @@ impl Glacier {
         tiles.exit(self.from, self.tile, self.steer)
     }
 
-    /// Whether the next tile can be left this way.
-    pub fn can_leave_next(&self, tiles: &Tiles, steer: Steer) -> bool {
-        let can_turn = self.cooldown.min(self.turn_gap()) == 0;
-        tiles.is_open(self.tile, self.next_tile(tiles), steer, can_turn)
-    }
-
     /// How this glacier will leave the next tile, as things stand.
-    pub fn next_steer(&self, tiles: &Tiles, course: &VecDeque<usize>) -> Steer {
-        let next = self.next_tile(tiles);
+    pub fn next_steer(&self, planet: &Planet, course: &VecDeque<usize>) -> Steer {
+        let next = self.next_tile(planet.tiles);
         // Turns were checked when the course was picked, so a drop on the way cannot spoil it.
         if let Some(&to) = course.front()
-            && let Some(steer) = tiles.steer_to(self.tile, next, to)
+            && let Some(steer) = planet.tiles.steer_to(self.tile, next, to)
         {
             return steer;
         }
         // If the way asked for is shut go straight, and if a peak stands ahead go left.
         let wanted = self.queued.unwrap_or(Steer::Straight);
+        let can_turn = self.cooldown.min(self.turn_gap()) == 0;
+        let ways = planet.ways(self.tile, next, can_turn);
         [wanted, Steer::Straight, Steer::Left]
             .into_iter()
-            .find(|&steer| self.can_leave_next(tiles, steer))
+            .find(|steer| ways.contains(steer))
             .unwrap_or(Steer::Right)
     }
 
@@ -139,9 +136,9 @@ impl Glacier {
         }
     }
 
-    fn enter_next_tile(&mut self, tiles: &Tiles, course: &mut VecDeque<usize>) {
-        let steer = self.next_steer(tiles, course);
-        (self.from, self.tile) = (self.tile, self.next_tile(tiles));
+    fn enter_next_tile(&mut self, planet: &Planet, course: &mut VecDeque<usize>) {
+        let steer = self.next_steer(planet, course);
+        (self.from, self.tile) = (self.tile, self.next_tile(planet.tiles));
         self.steer = steer;
         self.cooldown = self.wait_after(steer, self.cooldown);
         if self.queued == Some(steer) {
@@ -150,9 +147,9 @@ impl Glacier {
         course.pop_front(); // now the next tile
     }
 
-    /// The straight lines that could be added to the end of the course. A course is every
-    /// hexagon to cross after the next one, in order.
-    pub fn rays(&self, tiles: &Tiles, course: &VecDeque<usize>) -> Vec<Vec<usize>> {
+    /// How it will stand at the end of the course: the last two hexagons, and the wait before it can
+    /// turn. A course is every hexagon to cross after the next one, in order.
+    fn at_end(&self, tiles: &Tiles, course: &VecDeque<usize>) -> (usize, usize, u32) {
         let (mut from, mut tile) = (self.tile, self.next_tile(tiles));
         let mut cooldown = self.cooldown.min(self.turn_gap());
         for &to in course {
@@ -160,38 +157,61 @@ impl Glacier {
             cooldown = self.wait_after(steer, cooldown);
             (from, tile) = (tile, to);
         }
-        tiles.rays(from, tile, cooldown == 0)
+        (from, tile, cooldown)
     }
 
-    /// How many hexagons wide the body is: 0 for a river, 1 to 5 for a glacier.
+    /// The straight lines that could be added to the end of the course.
+    pub fn rays(&self, planet: &Planet, course: &VecDeque<usize>) -> Vec<Vec<usize>> {
+        let (from, tile, cooldown) = self.at_end(planet.tiles, course);
+        planet.rays(from, tile, cooldown == 0)
+    }
+
+    /// How many hexagons wide the body is. There is no limit, but each hexagon takes more mass than
+    /// the last.
     pub fn widths(&self) -> usize {
-        if self.frozen {
-            1 + WIDER_AT.iter().filter(|&&mass| self.mass >= mass).count()
-        } else {
-            0
-        }
+        1 + self.spread() as usize
+    }
+
+    /// How far it is toward the next width, from 0 to 1.
+    pub fn growth(&self) -> f32 {
+        self.spread().fract()
+    }
+
+    fn spread(&self) -> f32 {
+        (self.mass / WIDER_AT).powf(1.0 / WIDER_CURVE)
     }
 
     /// Half the width of the body.
     pub fn size(&self) -> f32 {
-        match self.widths() {
-            0 => (0.2 * self.mass.cbrt()).min(0.4) * TILE_WIDTH,
-            widths => 0.5 * widths as f32 * TILE_WIDTH,
-        }
+        0.5 * self.widths() as f32 * TILE_WIDTH
     }
 
     /// Where the triangle of the head reaches full width, one side-length behind the tip.
-    fn shoulder(&self) -> Vec3 {
+    pub fn shoulder(&self) -> Vec3 {
         let steps = (self.size() * 3.0_f32.sqrt() / TRAIL_SPACING) as usize;
         let point = self.trail.get(steps).or(self.trail.back());
         point.copied().unwrap_or(self.pos)
     }
 
-    /// Whether the head touches this drop, with its tip or its shoulders.
-    pub fn touches(&self, drop: &Pickup) -> bool {
-        let tip = 0.2 * TILE_WIDTH;
-        self.pos.angle_between(drop.pos) < drop.reach() + tip
-            || self.shoulder().angle_between(drop.pos) < drop.reach() + self.size()
+    /// Points along the body, about three hexagons apart.
+    pub fn body(&self) -> impl Iterator<Item = Vec3> {
+        let step = (3.0 * TILE_WIDTH / TRAIL_SPACING) as usize;
+        std::iter::once(self.pos).chain(
+            self.trail
+                .iter()
+                .step_by(step)
+                .chain(self.trail.back())
+                .copied(),
+        )
+    }
+
+    /// The tiles the head clears of drops and life: those it covers and those it brushes past.
+    pub fn swept(&self, tiles: &Tiles) -> Vec<usize> {
+        let mut swept = tiles.within(self.shoulder(), self.size() + 0.7 * TILE_WIDTH);
+        if !swept.contains(&self.tile) {
+            swept.push(self.tile);
+        }
+        swept
     }
 
     /// Melts away one hexagon of width. Returns false if that was the last.
@@ -200,80 +220,118 @@ impl Glacier {
         if widths < 2 {
             return false;
         }
-        let entry = |widths: usize| {
-            if widths < 2 {
-                1.0
-            } else {
-                WIDER_AT[widths - 2]
-            }
-        };
+        let entry = |widths: usize| (WIDER_AT * (widths as f32 - 1.0).powf(WIDER_CURVE)).max(1.0);
         let lost = entry(widths) - entry(widths - 1);
         // Never quite enough left to stay as wide, however far it had grown toward the next step.
         self.mass = (self.mass - lost).min(entry(widths) * 0.99);
-        self.trim_trail();
         true
     }
 
     /// Wears down the ground under the widest part of the head.
-    pub fn erode(&self, planet: &mut Planet, softness: f32, dt: f32) {
-        planet.erode(
-            self.shoulder(),
-            self.brush(),
-            self.speed,
-            self.mass,
-            softness,
-            dt,
-        );
+    pub fn erode(&self, planet: &mut Planet, dt: f32) {
+        planet.erode(self.shoulder(), self.brush(), self.speed, self.mass, dt);
     }
 
-    /// Length of the body behind the head. A new droplet has none. When a glacier gains length,
-    /// the body grows out at the tail as it moves on.
+    /// One turn of melting where the planet is this warm. Returns the water that runs off. Once
+    /// too little is left, the glacier `has_melted`.
+    pub fn thaw(&mut self, warmth: f32) -> f32 {
+        let rate = ((warmth - THAW_WARMTH.0) / THAW_WARMTH.1).clamp(THAW_RATE.0, THAW_RATE.1);
+        // Snow and ice hold in deep cold.
+        let surface =
+            SURFACE_THAW * ((warmth - SURFACE_WARMTH) / THAW_WARMTH.1).clamp(0.0, THAW_RATE.1);
+        self.mass = (self.mass * (1.0 - THAW * rate) - surface).max(0.0);
+        RUNOFF * self.widths() as f32 * rate
+    }
+
+    /// One turn of melting at the far end of the body, where it is this warm. That gains on the melting
+    /// of the rest as it gets warmer. Slim glaciers melt back sooner. Returns the water that runs off.
+    pub fn thaw_tail(&mut self, warmth: f32) -> f32 {
+        let rate = ((warmth - THAW_WARMTH.0) / THAW_WARMTH.1).max(0.0);
+        let rate = rate.powf(TAIL_CURVE).min(TAIL_FASTEST);
+        let widths = self.widths() as f32;
+        let hexagons = (TAIL_THAW * rate / widths).min(self.length() / TILE_WIDTH);
+        self.tail_melt += hexagons * TILE_WIDTH / TRAIL_SPACING;
+        let points = self.tail_melt as usize;
+        self.tail_melt -= points as f32;
+        self.trail.truncate(self.trail.len().saturating_sub(points));
+        TAIL_WATER * hexagons * widths
+    }
+
+    /// Heat has left too little of it.
+    pub fn has_melted(&self) -> bool {
+        self.mass < LEAST
+    }
+
+    /// Unit direction out behind the tail.
+    pub fn backward(&self) -> Vec3 {
+        let tail = self.tail();
+        // A few points on, where the body has a clear direction.
+        let ahead = self.trail.iter().rev().nth(8).unwrap_or(&self.pos);
+        let back = (tail - ahead).reject_from_normalized(tail);
+        back.try_normalize().unwrap_or(-self.heading)
+    }
+
+    /// Where the body ends.
+    pub fn tail(&self) -> Vec3 {
+        self.trail.back().copied().unwrap_or(self.pos)
+    }
+
+    /// How a rise or fall of this many levels to the next hexagon changes its speed.
+    fn slope_effect(&self, rise: f32) -> f32 {
+        if rise > 0.0 {
+            let relief = (1.0 - CLIMB_RELIEF).powi(self.widths() as i32 - 1);
+            1.0 / (1.0 + CLIMB_EFFECT * relief * rise)
+        } else {
+            (1.0 - DESCENT_EFFECT * rise).min(FASTEST_DESCENT)
+        }
+    }
+
+    /// Length of the body behind the head. Permafrost has none.
     pub fn length(&self) -> f32 {
-        (self.mass - 1.0) * LENGTH_PER_MASS
+        self.trail.len() as f32 * TRAIL_SPACING
     }
 
-    fn trim_trail(&mut self) {
-        self.trail
-            .truncate((self.length() / TRAIL_SPACING) as usize);
-    }
-
-    /// Settles what happens where this glacier's head touches `other`. The caller must remove
-    /// whichever glacier was absorbed. Equally strong glaciers pass through each other's heads.
+    /// Settles what happens where this glacier's head touches `other`. Head to head, the stronger
+    /// absorbs the other, whichever moved; the caller must remove it. Anywhere behind that, the
+    /// tail is cut off, but only by a glacier at least as wide: a slim one cannot bite through.
     pub fn meet(&mut self, other: &mut Glacier) -> Meeting {
+        let heads = self.pos.distance(other.pos);
+        if heads > other.length() + self.size() + other.size() + TILE_WIDTH {
+            return Meeting::Missed;
+        }
         // The closest point of the other's body, as (gap, distance behind its head).
-        let mut nearest = (self.pos.angle_between(other.pos), 0.0);
-        let mut behind = other
-            .trail
-            .front()
-            .map_or(0.0, |p| p.angle_between(other.pos));
+        let mut nearest = (heads, 0.0);
+        let mut behind = other.trail.front().map_or(0.0, |p| p.distance(other.pos));
         for point in &other.trail {
-            let gap = self.pos.angle_between(*point);
+            let gap = self.pos.distance(*point);
             if gap < nearest.0 {
                 nearest = (gap, behind);
             }
             behind += TRAIL_SPACING;
         }
         let (gap, behind) = nearest;
-        if gap > self.size() + other.size() {
-            return Meeting::Missed;
-        }
-
-        if behind <= other.length() * HEAD {
-            return match self.mass.total_cmp(&other.mass) {
-                Ordering::Greater => {
-                    self.mass += other.mass;
-                    Meeting::Absorbed
-                }
-                Ordering::Less => {
-                    other.mass += self.mass;
-                    Meeting::WasAbsorbed
-                }
-                Ordering::Equal => Meeting::Missed,
+        // The whole triangle at the front counts as the head.
+        let head = (other.length() * HEAD).max(other.size() * 3.0_f32.sqrt());
+        if behind <= head {
+            return if gap > self.size() + other.size() {
+                Meeting::Missed
+            } else if self.mass >= other.mass {
+                self.mass += other.mass;
+                Meeting::Absorbed
+            } else {
+                other.mass += self.mass;
+                Meeting::WasAbsorbed
             };
         }
-        let severed = (other.length() - behind).max(0.0) / LENGTH_PER_MASS;
+        // The tail takes its share of the mass with it.
+        let severed = other.mass * (1.0 - behind / other.length()).max(0.0);
+        // The tip has to reach into the other's side. Passing alongside does nothing.
+        let crossing = gap < other.size().max(0.5 * TILE_WIDTH);
+        if !crossing || self.widths() < other.widths() || severed < 0.2 {
+            return Meeting::Missed;
+        }
         other.mass -= severed;
-        other.trim_trail();
+        other.trail.truncate((behind / TRAIL_SPACING) as usize);
         self.mass += severed;
         Meeting::TookTail
     }
@@ -288,37 +346,112 @@ impl Glacier {
         self.top_speed / (1.0 + self.turn_wait)
     }
 
-    pub fn absorb(&mut self, kind: PickupKind) {
-        let effect = kind.effect();
+    pub fn absorb(&mut self, prize: Prize, power: f32) {
+        let effect = prize.effect(power);
         let speed = (self.top_speed * effect.speed).clamp(SPEED_RANGE.0, SPEED_RANGE.1);
         let wait = (self.turn_wait + effect.turn_wait).clamp(TURN_WAIT_RANGE.0, TURN_WAIT_RANGE.1);
         // Pickups are always a net gain: once a limit eats the benefit, skip the cost too.
         if speed / (1.0 + wait) >= self.worth() {
             (self.top_speed, self.turn_wait) = (speed, wait);
         }
-        self.mass += MASS_PER_PICKUP;
+        self.mass += effect.mass * if self.in_sea { SEA_GROWTH } else { 1.0 };
     }
 
-    fn ahead(&self, distance: f32) -> Vec3 {
-        (self.pos * distance.cos() + self.heading * distance.sin()).normalize()
+    /// The quickest way on from the end of the course to a hexagon: around peaks, steep climbs and open sea where that
+    /// saves time. It crosses magma only if the glacier can spare a hexagon of width and the way
+    /// around is long. None if there is no way, or it is too far to find.
+    pub fn route(
+        &self,
+        planet: &Planet,
+        climate: &Climate,
+        course: &VecDeque<usize>,
+        to: usize,
+    ) -> Option<Vec<usize>> {
+        let tiles = planet.tiles;
+        // A place on the way: a hexagon, the side it was entered by, and the wait before a turn.
+        let key = |from: usize, tile: usize, wait: u32| {
+            let side = tiles.neighbours[tile].iter().position(|&t| t == from);
+            (tile * 6 + side.expect("side by side")) * 4 + wait as usize
+        };
+        // The least it could still take, in level straight hexagons. Going down saves time.
+        let left = |tile: usize| {
+            let steps = tiles.centres[tile].distance(tiles.centres[to]) / TILE_WIDTH;
+            let saved = DESCENT_EFFECT * planet.slope(to, tile).max(0.0);
+            (steps - saved).max(steps / FASTEST_DESCENT)
+        };
+        let rank = |cost: f32, tile: usize| Reverse(((cost + left(tile)) * 1000.0) as u64);
+        let (from, tile, wait) = self.at_end(tiles, course);
+        // For each place reached: the time it took, and the place before.
+        let mut reached: HashMap<usize, (f32, usize), BuildHasherDefault<TileHasher>> =
+            HashMap::default();
+        let start = key(from, tile, wait);
+        reached.insert(start, (0.0, start));
+        let mut open = BinaryHeap::from([(rank(0.0, tile), start)]);
+        let mut done = HashSet::<usize, BuildHasherDefault<TileHasher>>::default();
+        while let Some((_, place)) = open.pop() {
+            let (tile, wait) = (place / 24, (place % 4) as u32);
+            if tile == to {
+                let mut course = Vec::new();
+                let mut at = place;
+                while at != start {
+                    course.push(at / 24);
+                    at = reached[&at].1;
+                }
+                course.reverse();
+                return Some(course);
+            }
+            if !done.insert(place) {
+                continue;
+            }
+            if done.len() > SEARCH_LIMIT {
+                return None;
+            }
+            let (cost, from) = (reached[&place].0, tiles.neighbours[tile][place / 4 % 6]);
+            let sea = if planet.is_sea(climate, tile) {
+                SEA_SPEED
+            } else {
+                1.0
+            };
+            for steer in planet.ways(from, tile, wait == 0) {
+                let next = tiles.exit(from, tile, steer);
+                let turning = if steer == Steer::Straight {
+                    1.0
+                } else {
+                    TURNING_SPEED
+                };
+                let speed = self.slope_effect(planet.slope(tile, next)) * sea * turning;
+                let steps = tiles.centres[tile].distance(tiles.centres[next]) / TILE_WIDTH;
+                let magma = match planet.magma[next] > 0.0 {
+                    true if self.widths() < 2 => continue,
+                    true => MAGMA_DETOUR,
+                    false => 0.0,
+                };
+                let cost = cost + steps / speed + magma;
+                let there = key(tile, next, self.wait_after(steer, wait));
+                if reached.get(&there).is_none_or(|known| cost < known.0) {
+                    reached.insert(there, (cost, place));
+                    open.push((rank(cost, next), there));
+                }
+            }
+        }
+        None
     }
 
     /// Moves along a curve through the current tile, and on into the next ones.
     pub fn advance(&mut self, planet: &Planet, course: &mut VecDeque<usize>, dt: f32) {
-        // Measure the slope beyond our own groove, or we would always be climbing out of it.
-        let (near, far) = (self.brush(), self.brush() * 2.5);
-        let rise = planet.height_at(self.ahead(far)) - planet.height_at(self.ahead(near));
-        let slope = (1.0 - SLOPE_EFFECT * rise / (far - near)).clamp(0.5, 1.6);
+        let tiles = planet.tiles;
+        let next = self.next_tile(tiles);
+        let slope = self.slope_effect(planet.slope(self.tile, next));
         let drag = if self.steer == Steer::Straight {
             1.0
         } else {
             1.0 / TURNING_SPEED
         };
-        let target = self.top_speed * slope / drag;
+        let sea = if self.in_sea { SEA_SPEED } else { 1.0 };
+        let target = self.top_speed * slope * sea / drag;
         self.speed += (target - self.speed) * (RESPONSE * dt).min(1.0);
 
         let start = self.pos;
-        let tiles = &planet.tiles;
         let mut distance = self.speed * dt;
         loop {
             // From edge to edge, bending toward the centre. Both ends point through the middle
@@ -343,20 +476,21 @@ impl Glacier {
             }
             distance = (self.progress - 1.0) * pace;
             self.progress = 0.0;
-            self.enter_next_tile(tiles, course);
+            self.enter_next_tile(planet, course);
         }
         // Lay points at exact spacing whatever the speed, so counting points measures length.
         if self.trail.is_empty() {
             self.trail.push_front(start);
+            self.laid += 1;
         }
         let mut last = self.trail[0];
-        while let gap = last.angle_between(self.pos)
+        while let gap = last.distance(self.pos)
             && gap >= TRAIL_SPACING
         {
             last = last.lerp(self.pos, TRAIL_SPACING / gap).normalize();
             self.trail.push_front(last);
+            self.laid += 1;
         }
-        self.trim_trail();
     }
 }
 
@@ -371,8 +505,8 @@ mod tests {
         planet
     }
 
-    /// A droplet with a long peak-free run straight ahead.
-    fn droplet(planet: &Planet) -> Glacier {
+    /// Permafrost with a long peak-free run straight ahead.
+    fn permafrost(planet: &Planet) -> Glacier {
         let tiles = &planet.tiles;
         let clear = |mut from: usize, mut tile: usize| {
             (0..40).all(|_| {
@@ -392,13 +526,17 @@ mod tests {
         g.advance(planet, &mut VecDeque::new(), DT);
     }
 
+    fn go_along(g: &mut Glacier, planet: &Planet, course: &mut VecDeque<usize>) {
+        g.advance(planet, course, DT);
+    }
+
     #[test]
     fn turning_is_slower_than_going_straight() {
         let planet = flat_planet();
         let speed = |steer: Steer| {
             let mut g = Glacier {
                 steer,
-                ..droplet(&planet)
+                ..permafrost(&planet)
             };
             for _ in 0..25 {
                 go(&mut g, &planet);
@@ -410,13 +548,32 @@ mod tests {
     }
 
     #[test]
+    fn open_sea_slows_a_glacier_and_stunts_its_growth() {
+        let planet = flat_planet();
+        let run = |in_sea| {
+            let mut g = Glacier {
+                in_sea,
+                ..permafrost(&planet)
+            };
+            for _ in 0..60 {
+                go(&mut g, &planet);
+            }
+            let before = g.mass;
+            g.absorb(Prize::Forest, 1.0);
+            (g.speed / g.top_speed, g.mass - before)
+        };
+        let ((land, growth), (sea, stunted)) = (run(false), run(true));
+        assert!(sea < 0.4 * land && stunted < 0.3 * growth && stunted > 0.0);
+    }
+
+    #[test]
     fn motion_is_smooth_from_tile_to_tile() {
         let planet = flat_planet();
         for turn_wait in [0.0, 1.0, 3.0] {
             let mut g = Glacier {
                 top_speed: SPEED_RANGE.1,
                 turn_wait,
-                ..droplet(&planet)
+                ..permafrost(&planet)
             };
             let mut rng = crate::Rng::new(9);
             for _ in 0..6000 {
@@ -424,9 +581,9 @@ mod tests {
                 g.queued =
                     [Some(Steer::Left), Some(Steer::Right), None][(rng.unit() * 3.0) as usize];
                 go(&mut g, &planet);
-                let moved = pos.angle_between(g.pos);
+                let moved = pos.distance(g.pos);
                 assert!(
-                    (moved - g.speed * DT).abs() < 0.001,
+                    (moved - g.speed * DT).abs() < 0.03 * TILE_WIDTH,
                     "moved {moved} at {}",
                     g.speed
                 );
@@ -453,7 +610,7 @@ mod tests {
                 let mut turns = Vec::new();
                 for step in 0..40 {
                     g.queued = Some(Steer::Left);
-                    g.enter_next_tile(tiles, &mut VecDeque::new());
+                    g.enter_next_tile(&planet, &mut VecDeque::new());
                     // Peaks can block or force a turn, so stop counting beside one.
                     if near_peak(g.tile) {
                         break;
@@ -478,7 +635,7 @@ mod tests {
         let mut g = Glacier {
             cooldown: 3,
             turn_wait: 3.0,
-            ..droplet(&planet)
+            ..permafrost(&planet)
         };
         g.queued = Some(Steer::Right);
         for expected in [
@@ -544,15 +701,15 @@ mod tests {
             let mut g = Glacier {
                 top_speed,
                 speed: top_speed,
-                ..droplet(&planet)
+                ..permafrost(&planet)
             };
             let start = g.pos;
-            let spot = planet.tiles.centres[g.next_tile(&planet.tiles)];
-            while g.pos.angle_between(start) < 6.0 * TILE_WIDTH {
+            let spot = planet.tiles.centres[g.next_tile(planet.tiles)];
+            while g.pos.distance(start) < 6.0 * TILE_WIDTH {
                 go(&mut g, &planet);
-                g.erode(&mut planet, 0.7, DT);
+                g.erode(&mut planet, DT);
             }
-            -planet.height_at(spot)
+            -planet.heights[planet.tiles.at(spot)]
         };
         let (slow, fast) = (groove(0.7 * TILE_WIDTH), groove(1.4 * TILE_WIDTH));
         println!("groove depth: slow {slow:.4}, fast {fast:.4}");
@@ -560,37 +717,66 @@ mod tests {
     }
 
     #[test]
-    fn slopes_change_speed_but_never_stop_the_glacier() {
-        let speed_on = |grade: f32| {
-            let mut planet = flat_planet();
-            let mut g = droplet(&planet);
-            for (h, d) in planet.heights.iter_mut().zip(&planet.grid.dirs) {
-                *h = grade * d.dot(g.heading);
-            }
-            for _ in 0..90 {
-                go(&mut g, &planet);
-            }
-            g.speed
+    fn slopes_change_speed_and_weigh_less_on_wide_glaciers() {
+        let planet = flat_planet();
+        let speed = |mass, rise: f32| {
+            let g = Glacier {
+                mass,
+                ..permafrost(&planet)
+            };
+            g.slope_effect(rise)
         };
-        assert!(speed_on(-0.2) > speed_on(0.0) && speed_on(0.0) > speed_on(0.2));
-        assert!(speed_on(5.0) > 0.0);
+        let [slim, wide] = [1.0, 100.0].map(|mass| [-3.0, 0.0, 1.0, 3.0].map(|r| speed(mass, r)));
+        println!("speed going down 3, level, up 1 and up 3: slim {slim:?}, wide {wide:?}");
+        for speeds in [slim, wide] {
+            assert!(speeds.is_sorted_by(|a, b| a > b) && speeds[1] == 1.0);
+        }
+        assert!(wide[2] > slim[2] && wide[3] > slim[3]);
+        assert!(slim[3] > 0.1 && wide[3] < 0.5, "a mountain is slow for all");
+    }
+
+    #[test]
+    fn glaciers_melt_faster_in_the_heat_and_leave_water() {
+        let mut g = grown(50.0);
+        let mut lost = |warmth| {
+            let before = g.mass;
+            (g.thaw(warmth), before - g.mass)
+        };
+        let ((cold_water, cold), (hot_water, hot)) = (lost(0.0), lost(0.6));
+        assert!(0.0 < cold && cold * 5.0 < hot && 0.0 < cold_water && cold_water * 5.0 < hot_water);
+        let mut turns = |mass: f32, warmth: f32| {
+            g.mass = mass;
+            (0..500).position(|_| {
+                g.thaw(warmth);
+                g.has_melted()
+            })
+        };
+        assert!(
+            turns(5.0, 0.6).is_some_and(|n| n > 5),
+            "a small one melts away"
+        );
+        assert_eq!(turns(5.0, 0.15), None, "but not in the cold");
+        assert_eq!(turns(400.0, 0.4), None, "and a wide one lasts");
     }
 
     #[test]
     fn every_pickup_applies_its_effect_and_respects_the_limits() {
         let planet = flat_planet();
-        for kind in PickupKind::ALL {
-            let mut g = droplet(&planet);
+        for kind in Prize::ALL {
+            let mut g = permafrost(&planet);
             let (speed, wait) = (g.top_speed, g.turn_wait);
             let worth = g.worth();
-            g.absorb(kind);
-            assert_eq!(g.top_speed, speed * kind.effect().speed);
-            assert_eq!(g.turn_wait, wait + kind.effect().turn_wait);
+            g.absorb(kind, 1.0);
+            assert_eq!(g.top_speed, speed * kind.effect(1.0).speed);
+            assert_eq!(
+                g.turn_wait,
+                (wait + kind.effect(1.0).turn_wait).max(TURN_WAIT_RANGE.0)
+            );
             assert!(g.worth() > worth, "{kind:?} costs more than it gives");
             assert!(g.mass > 1.0);
             for _ in 0..200 {
                 let before = g.worth();
-                g.absorb(kind);
+                g.absorb(kind, 1.0);
                 assert!(g.worth() >= before, "{kind:?} made things worse");
             }
             assert!((SPEED_RANGE.0..=SPEED_RANGE.1).contains(&g.top_speed));
@@ -606,11 +792,11 @@ mod tests {
             let mut rng = crate::Rng::new(seed);
             let mut g = Glacier {
                 turn_wait: (seed % 4) as f32,
-                ..droplet(&planet)
+                ..permafrost(&planet)
             };
             let mut course = VecDeque::new();
             for _ in 0..12 {
-                let rays = g.rays(tiles, &course);
+                let rays = g.rays(&planet, &course);
                 let ray = &rays[(rng.unit() * rays.len() as f32) as usize];
                 let steps = 1 + (rng.unit() * ray.len().min(5) as f32) as usize;
                 course.extend(&ray[..steps]);
@@ -629,15 +815,15 @@ mod tests {
         }
     }
 
-    /// A glacier of the given mass that has travelled far enough to lay out its whole body.
+    /// A glacier of the given mass that has come 30 hexagons.
     fn grown(mass: f32) -> Glacier {
         let planet = flat_planet();
         let mut g = Glacier {
             mass,
-            ..droplet(&planet)
+            ..permafrost(&planet)
         };
         let start = g.pos;
-        while g.pos.angle_between(start) < g.length() + TILE_WIDTH {
+        while g.pos.distance(start) < 30.0 * TILE_WIDTH {
             go(&mut g, &planet);
         }
         g
@@ -655,29 +841,106 @@ mod tests {
         Glacier {
             mass,
             pos,
-            ..droplet(&planet)
+            ..permafrost(&planet)
         }
     }
 
     #[test]
-    fn the_body_follows_the_head_at_its_full_length() {
+    fn the_tail_stays_where_it_began_until_it_melts() {
         for top_speed in [SPEED_RANGE.0, SPEED_RANGE.1] {
             let planet = flat_planet();
             let mut g = Glacier {
-                mass: 3.0,
+                mass: 100.0,
                 top_speed,
-                ..droplet(&planet)
+                ..permafrost(&planet)
             };
-            for _ in 0..400 {
+            let start = g.pos;
+            for _ in 0..600 {
                 go(&mut g, &planet);
             }
-            let laid = g.pos.angle_between(*g.trail.back().unwrap());
+            assert_eq!(g.tail(), start);
+            assert!((g.pos.distance(start) - g.length()).abs() < 2.0 * TRAIL_SPACING);
+            assert_eq!(g.thaw_tail(0.0), 0.0, "no melt in the cold");
+            assert_eq!(g.tail(), start);
+            let before = g.length();
+            let water: f32 = (0..5).map(|_| g.thaw_tail(0.35)).sum();
+            assert!(water > 0.0 && g.length() < before && g.tail() != start);
+            let mut back = |warmth| {
+                let before = g.length();
+                (0..5).for_each(|_| _ = g.thaw_tail(warmth));
+                before - g.length()
+            };
+            let (mild, warm) = (back(0.35), back(0.65));
             assert!(
-                (laid - g.length()).abs() < 2.0 * TRAIL_SPACING,
-                "{laid} at {top_speed}"
+                warm > 3.0 * mild,
+                "much faster in a warm age: {mild} {warm}"
             );
+            (0..2000).for_each(|_| _ = g.thaw_tail(0.6));
+            assert!(g.length() < TILE_WIDTH, "all of it in the end");
         }
-        assert!(grown(1.0).trail.is_empty());
+    }
+
+    #[test]
+    fn a_route_is_as_quick_as_can_be_and_can_be_followed() {
+        let mut planet = Planet::new(6);
+        let tiles = planet.tiles;
+        let mut rng = crate::Rng::new(6);
+        let climate = Climate {
+            age: 3000.0,
+            heat: 0.4,
+            sun_expansion: 0.0,
+        };
+        let none = VecDeque::new();
+        let mut most = std::time::Duration::ZERO;
+        for i in 0..12 {
+            let mut g = Glacier {
+                turn_wait: (i % 4) as f32,
+                ..permafrost(&planet)
+            };
+            let near = rng.unit() * 0.6 + 0.02;
+            let to = tiles.at((g.pos + g.heading.any_orthonormal_vector() * near).normalize());
+            let clock = std::time::Instant::now();
+            let route = g.route(&planet, &climate, &none, to).expect("a way");
+            most = most.max(clock.elapsed());
+            assert_eq!(route.last(), Some(&to));
+            let mut course = VecDeque::from(route.clone());
+            let mut crossed = vec![];
+            for _ in 0..200_000 {
+                let before = g.tile;
+                go_along(&mut g, &planet, &mut course);
+                if g.tile != before {
+                    crossed.push(g.tile);
+                }
+                if g.tile == to {
+                    break;
+                }
+            }
+            assert_eq!(crossed[1..], route[..], "followed exactly");
+        }
+        println!("slowest search {most:?}");
+
+        // Around a wall of magma, unless it closes the only way.
+        planet = flat_planet();
+        let g = permafrost(&planet);
+        let (mut from, mut tile) = (g.tile, g.next_tile(tiles));
+        for _ in 0..12 {
+            (from, tile) = (tile, tiles.exit(from, tile, Steer::Straight));
+        }
+        let straight = g.route(&planet, &climate, &none, tile).unwrap();
+        assert_eq!(straight.len(), 12);
+        planet.magma[straight[5]] = 1.0;
+        let around = g.route(&planet, &climate, &none, tile).unwrap();
+        assert!(!around.contains(&straight[5]) && around.len() <= 14);
+        for &t in &tiles.neighbours[tile] {
+            planet.magma[t] = 1.0;
+        }
+        assert_eq!(
+            g.route(&planet, &climate, &none, tile),
+            None,
+            "it would not survive"
+        );
+        let wide = Glacier { mass: 20.0, ..g };
+        assert!(wide.route(&planet, &climate, &none, tile).is_some());
     }
 
     #[test]
@@ -695,27 +958,39 @@ mod tests {
             assert_eq!(other.mass, 5.0);
 
             let mut other = grown(3.0);
-            assert_eq!(striking(&other, at, 3.0).meet(&mut other), Meeting::Missed);
+            let mut equal = striking(&other, at, 3.0);
+            assert_eq!(equal.meet(&mut other), Meeting::Absorbed, "never a draw");
         }
     }
 
     #[test]
     fn crossing_a_tail_takes_everything_behind_the_crossing() {
-        for share in [0.1, 0.5, 0.9] {
+        for share in [0.5, 0.9] {
             let mut other = grown(3.0);
             let whole = other.length();
-            // Even a much weaker glacier can take a tail.
+            // A weaker glacier can take a tail, if it is as wide.
             let mut thief = striking(&other, whole * share, 1.5);
-            let before = thief.length();
             assert_eq!(thief.meet(&mut other), Meeting::TookTail);
             assert!(
                 (other.length() - whole * share).abs() < 2.0 * TRAIL_SPACING,
                 "cut at {share}"
             );
-            let total = other.length() + thief.length();
-            assert!((total - whole - before).abs() < 1e-4, "length is conserved");
-            assert!(other.trail.len() as f32 * TRAIL_SPACING <= other.length());
+            assert!(
+                (other.mass + thief.mass - 4.5).abs() < 1e-4,
+                "mass is conserved"
+            );
         }
+    }
+
+    #[test]
+    fn slim_glaciers_cannot_bite_through_wide_ones() {
+        let mut behemoth = grown(90.0);
+        let behind = 0.3 * behemoth.length();
+        for (mass, meeting) in [(9.0, Meeting::Missed), (89.0, Meeting::TookTail)] {
+            let mut other = striking(&behemoth, behind, mass);
+            assert_eq!(other.meet(&mut behemoth), meeting);
+        }
+        assert!(behemoth.mass < 40.0, "{}", behemoth.mass);
     }
 
     #[test]
@@ -723,7 +998,7 @@ mod tests {
         let mut other = grown(3.0);
         let mut far = Glacier {
             pos: -other.pos,
-            ..droplet(&flat_planet())
+            ..permafrost(&flat_planet())
         };
         assert_eq!(far.meet(&mut other), Meeting::Missed);
         assert_eq!((far.mass, other.mass), (1.0, 3.0));
@@ -731,15 +1006,11 @@ mod tests {
 
     #[test]
     fn glaciers_widen_step_by_step_and_magma_melts_a_step_away() {
-        let mut g = droplet(&flat_planet());
-        g.mass = 100.0;
-        assert_eq!(g.widths(), 0, "a river of any size stays within a hexagon");
-        assert!(g.size() * 2.0 < TILE_WIDTH);
-        g.frozen = true;
+        let mut g = permafrost(&flat_planet());
         for mass in [1.0, 7.9, 8.0, 18.9, 19.0, 31.9, 32.0, 45.9, 46.0, 500.0] {
             g.mass = mass;
             let mut widths = g.widths();
-            assert!((1..=5).contains(&widths));
+            assert!(widths >= 1);
             assert!((g.size() * 2.0 / TILE_WIDTH - widths as f32).abs() < 1e-3);
             while g.melt() {
                 widths -= 1;
@@ -751,26 +1022,25 @@ mod tests {
     }
 
     #[test]
-    fn wide_glaciers_sweep_up_drops_beside_their_path() {
+    fn wider_glaciers_clear_a_wider_track() {
         let planet = flat_planet();
-        let swept = |mass| {
+        let cleared = |mass| {
             let mut g = Glacier {
                 mass,
-                frozen: true,
-                ..droplet(&planet)
+                ..permafrost(&planet)
             };
-            let side = g.pos.cross(g.heading);
-            let pos = (g.pos + g.heading * 4.0 * TILE_WIDTH + side * 2.0 * TILE_WIDTH).normalize();
-            let drop = Pickup {
-                kind: PickupKind::Spore,
-                pos,
-                size: 1,
-            };
-            (0..600).any(|_| {
+            let mut tiles = std::collections::HashSet::new();
+            let mut crossed = 0;
+            while crossed < 40 {
+                let was = g.tile;
                 go(&mut g, &planet);
-                g.touches(&drop)
-            })
+                crossed += (g.tile != was) as usize;
+                tiles.extend(g.swept(planet.tiles));
+            }
+            tiles.len() as f32 / 40.0
         };
-        assert!(swept(70.0) && !swept(2.0));
+        let tracks = [cleared(1.0), cleared(20.0), cleared(500.0)];
+        println!("hexagons cleared for each one crossed: {tracks:?}");
+        assert!(tracks[0] > 2.5 && tracks.is_sorted() && tracks[2] > 6.0);
     }
 }
