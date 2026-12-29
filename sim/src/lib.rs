@@ -250,6 +250,18 @@ impl Game {
         if self.rng.unit() < STRIKE_CHANCE {
             self.strike();
         }
+        // New permafrost takes the place of rivals that are gone, until the sun swells.
+        for i in 1..self.travellers.len() {
+            if !self.travellers[i].alive
+                && self.climate.sun_expansion == 0.0
+                && self.rng.unit() < ARRIVALS
+            {
+                let north = self.rng.unit() < 0.5;
+                let pole = if north { Vec3::Y } else { Vec3::NEG_Y };
+                let (rng, planet) = (&mut self.rng, &self.planet);
+                self.travellers[i] = Traveller::new(rng, planet, pole, START_FAR, self.ticks);
+            }
+        }
     }
 
     /// Settles every meeting of one glacier's head with another glacier.
@@ -549,7 +561,7 @@ mod tests {
     }
 
     #[test]
-    fn careful_glaciers_grow_wide_when_alone() {
+    fn some_glaciers_grow_wide_when_alone() {
         let lives = lives(false, true);
         let widest: Vec<usize> = lives.iter().map(|l| l.1).collect();
         let alive = lives.iter().filter(|l| l.0.me().alive).count();
@@ -561,7 +573,9 @@ mod tests {
             );
         }
         println!("alone: {alive} of 8 lived, widest {widest:?}");
-        assert!(alive >= 5 && widest.iter().any(|&w| w >= 3));
+        // `hunt` never looks at the thermometer, so heat takes many. `examples/play.rs` has players
+        // who do.
+        assert!((2..=7).contains(&alive) && widest.iter().any(|&w| w >= 5));
     }
 
     #[test]
@@ -587,8 +601,15 @@ mod tests {
                 game.present().filter(|p| p.0 > 0).count()
             );
         }
+        // `hunt` heeds neither heat nor stronger glaciers, so few or none see the end.
+        let late =
+            |game: &Game| (game.age() - game.sun.start()) / (game.sun.lifespan - game.sun.start());
+        let long = lives.iter().filter(|l| late(&l.0) > 0.6).count();
         let alive = lives.iter().filter(|l| l.0.me().alive).count();
-        assert!((2..=7).contains(&alive), "{alive} of 8 lived");
+        assert!(
+            long >= 2 && alive <= 6,
+            "{long} of 8 lived long, {alive} to the end"
+        );
     }
 
     #[test]

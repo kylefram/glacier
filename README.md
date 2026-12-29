@@ -4,7 +4,7 @@ A strategy game in which you are a glacier living through a planet's history. Yo
 permafrost near a pole and grow into an enormous glacier. You plot courses, outlive the heat, and in
 time fight the others.
 
-This is milestone 1: one player and 13 computer rivals, one planet at a time.
+This is milestone 1: one player and 14 computer rivals, one planet at a time.
 
 ## Run
 
@@ -19,6 +19,10 @@ npm run wasm     # run in a second terminal after changing Rust code
 npm run build    # production files in web/dist
 cd ../sim && cargo test
 ```
+
+`cargo run --example play` in `sim` plays whole games on 16 planets with a beginner, a casual and a skilled
+player, and reports how long they last, what ends them, and how often they gain something. Use it to
+judge changes to `params.csv`. It takes two or three minutes.
 
 `?seed=5` in the address picks a galaxy and planet. The same seed always gives the same one.
 Under `npm run dev`, the ⏩ button runs everything 3 times faster.
@@ -48,6 +52,9 @@ Progress is saved in the browser as the list of commands given, which are replay
   boils away and lakes dry up. The planet must cool below `WARM_AGE` for water to last. It runs
   downhill, often reaching the tropics long before the glacier. At a hollow it spreads from the lowest
   hexagon to the next into a lake, until it finds a way out over the lowest side.
+- When an ice age ends, a deluge bursts from the sides of every glacier until the planet has warmed to
+  `DELUGE_UNTIL`, half of it right behind the head. Where you stand then decides what is flooded. The water
+  sinks away again (`SEEPAGE`) and leaves damp ground, where life spreads next.
 - Meltwater leaves a glacier as rivers that sprout from its back, left and right in turn, and cut their way
   out of the ground it has chilled, so life grows up behind it.
 - Rivers and lake shores wear the ground down slowly. Glaciers cut down to bedrock, deeper the faster
@@ -110,9 +117,15 @@ Progress is saved in the browser as the list of commands given, which are replay
 - Glaciers sense rocks and life nearby, cities from further away, so rivals race for the same ones.
   Only the three strongest signals get an arrow.
 - When a glacier's head touches another glacier:
-  - within the first 5% of its length is head-on, and the stronger absorbs the weaker, never a draw;
+  - at the head, which is no more than 1.5 times the triangle at the front, the stronger absorbs the
+    weaker, never a draw;
   - anywhere behind that cuts off the tail, but only for a glacier at least as wide. A slim one cannot
-    bite through a wide one, and does better on the life that grows up around it.
+    bite through a wide one, and does better on the life that grows up around it. One cut takes at most
+    `CUT_MOST` (35%) of the mass.
+- Width slows a glacier (`HEFT`), so the small can outrun the large.
+- New permafrost takes the place of rivals that are gone (`ARRIVALS`), about two minutes later.
+- Cities and citadels are sensed from far off, to draw rivals together in a race for them.
+- A glacier cuts its canyon under its body, not under its nose, or it would always be climbing out of it.
 - While both glaciers are one hexagon wide they pass unharmed: at first the planet is enemy enough.
 - Strength is size for now, so stealing tails wins later head-on meetings.
 - More advanced civilizations are harder to absorb and give stronger powers.

@@ -1,12 +1,13 @@
 section,name,type,value,meaning
 game,TICKS_PER_SECOND,u32,30,"The rules are written in game seconds, each cut into 30 ticks."
-game,RIVALS,usize,13,Glaciers the computer plays.
+game,RIVALS,usize,14,Glaciers the computer plays.
+game,ARRIVALS,f32,0.02,How likely new permafrost is to take the place of each rival that is gone, each turn. 0.02 is about two real minutes.
 game,START_NEAR,f32,0.15,"How far from the pole the player may start, in planet radii."
 game,START_FAR,f32,0.45,"How far from the pole rivals may start, so that they are spread out."
 game,HEAD_START,f32,8,Rivals set off within this many game seconds of the player.
 game,REAL_SECONDS_PER_TICK,f32,0.08,Real seconds for each tick. At 0.08 a hexagon takes about 3 seconds.
 game,MILLION_YEARS_PER_SECOND,f32,7,"How fast the planet ages, for each game second. Lower means a longer game."
-game,OLD_CRATERS,usize,400,Craters on a new planet.
+game,OLD_CRATERS,usize,1200,Craters on a new planet.
 game,STRIKE_CHANCE,f32,0.6,How likely an asteroid is to strike each turn.
 game,CRATER,pair,2.5 26,Hexagons from the middle of a crater to its rim: the smallest and the largest.
 game,RARITY,f32,1.6,"How quickly larger craters get rarer. At 1.6, twice the size is a third as common."
@@ -19,11 +20,12 @@ climate,START,f32,0.12,The share of a sun's life that has passed when glaciers a
 climate,FREEZING,f32,0.17,"Ground colder than this is under snow, and its water is frozen."
 climate,LIFESPAN,pair,14000 18000,"How long a sun lasts, in millions of years: shortest and longest."
 climate,FIRST_HEAT,pair,0.6 0.65,"Heat when glaciers arrive. Over WARM_AGE, so that the planet starts dry."
-climate,FIRST_COLD,pair,0.2 0.23,Share of a sun's life at the depth of the first ice age.
+climate,FIRST_COLD,pair,0.16 0.175,Share of a sun's life at the depth of the first ice age.
 climate,COLD_HEAT,pair,0.06 0.2,Heat at the depth of an ice age.
 climate,HOT_HEAT,pair,0.4 0.75,Heat at the height of a warm age.
-climate,SWING,pair,400 850,"Millions of years from the hottest moment to the next coldest, and back. Shorter means more ice ages."
+climate,SWING,pair,220 450,"Millions of years from the hottest moment to the next coldest, and back. Shorter means more ice ages."
 climate,SWELLING,f32,0.88,Share of its life after which the sun swells.
+climate,DELUGE_UNTIL,f32,0.4,"When an ice age ends, floods burst from every glacier until it is this warm."
 climate,COOL_AGE,f32,0.4,Below this heat (and above ICE_AGE) it is called a cool age.
 climate,WARM_AGE,f32,0.55,"Below this heat it is called a warm age, and above it a hot one, when there is no water: what glaciers melt boils away and lakes dry up."
 tiles,TILES_PER_SIDE,usize,128,"Tiles along each side of a base triangle: 30 n² + 2 tiles, always 12 of them pentagons."
@@ -46,10 +48,10 @@ planet,SEA_DEPTH,f32,1,Water deeper than this is open sea to a glacier.
 planet,DEEP_SEA,f32,3,Water deeper than this is drawn darker.
 planet,WALL,f32,4,A new river cuts through rises up to this many levels.
 planet,STREAM_LASTS,f32,200,"A stream dries up this long after water last ran down it, in millions of years."
-planet,DAMP_REACH,u8,4,Life can begin this many hexagons from water.
+planet,DAMP_REACH,u8,6,Life can begin this many hexagons from water.
 planet,RAIN_EVERY,u32,3,"Water wears the land, and soil spreads, this many turns at a time."
 planet,SOIL_GROWTH,f32,0.5,"Damp rock turns to soil this fast, a share each time that is worked out. Life needs it whole."
-planet,SOIL_SPREAD,f32,9,"How many times living soil tries to spread to a hexagon beside it each time, where it is warm."
+planet,SOIL_SPREAD,f32,18,"How many times living soil tries to spread to a hexagon beside it each time, where it is warm."
 planet,EXTREME_LOW,f32,3,Volcanoes break out on ground this low or lower.
 planet,GULLY,f32,6,"Magma also wells up where glaciers have cut this many levels deep, once the ice has gone, and fills the gully."
 planet,GULLY_TRIES,usize,2000,Hexagons looked at each turn for a gully that magma could fill.
@@ -84,6 +86,7 @@ planet,EQUATOR_WARMTH,f32,0.15,Added to the heat of the sun at the equator.
 planet,ALTITUDE_COLD,f32,0.003,How much colder each level of altitude is.
 planet,SCORCHING,f32,0.8,Life dies on land warmer than this.
 planet,EVAPORATION,f32,0.05,"Levels of water that dry up each turn in a hot age, for each unit of heat above WARM_AGE."
+planet,SEEPAGE,f32,0.01,"Levels of water that sink into the ground each turn, so floods go down again."
 planet,VENT_LASTS,pair,60 200,How many turns a volcano lasts.
 planet,MAGMA_FLOW,pair,0.3 0.5,"Magma creeps down a drop of more than this many levels, by this share of the drop."
 planet,SOIL_WARMTH,f32,0.35,Soil spreads fastest this much above freezing.
@@ -92,8 +95,8 @@ planet,POLE_COLD,f32,0.45,How much colder the poles are than the equator.
 planet,ROUGH_SCALE,f64,22,How closely the small bumps lie.
 life,SEEDLING,usize,4,How many hexagons a new patch of life covers.
 life,ROOM,f32,3.2,How many hexagons must lie between a new patch and other things.
-life,SHORE_PER_TRY,usize,600,One place is tried for new life each turn for this many hexagons of damp land.
-life,SETTLES,f32,0.05,How likely each settlement is to try to found another each turn.
+life,SHORE_PER_TRY,usize,250,One place is tried for new life each turn for this many hexagons of damp land.
+life,SETTLES,f32,0.12,How likely each settlement is to try to found another each turn.
 life,SETTLE,pair,6 9,"How far off the new one is, in hexagons: nearest and furthest."
 life,REGION,f32,26,Settlements within this many hexagons support each other. No region has two citadels.
 life,CITY_NEEDS,usize,3,"Castles needed around each city, for every city in the region."
@@ -108,13 +111,17 @@ life,PRIZE_SPEED,list,1.3 1 1 1.05 1.1 1.3,"For meteorites, magnetic rocks, fore
 life,PRIZE_TURN_WAIT,list,0.15 -0.8 -0.2 0 -0.3 -0.8,"For meteorites, magnetic rocks, forests, castles, cities and citadels: what it adds to the hexagons between turns."
 life,PRIZE_MASS,list,3 3 2.5 6 14 60,"For meteorites, magnetic rocks, forests, castles, cities and citadels: the mass it adds."
 life,PRIZE_SPREAD,list,1 1 14 44 70 150,"For meteorites, magnetic rocks, forests, castles, cities and citadels: the most hexagons it spreads over."
-life,PRIZE_AGE,list,0 0 0 45 120 260,"For meteorites, magnetic rocks, forests, castles, cities and citadels: the age at which life becomes this, in turns at a middling pace."
-life,PRIZE_SIGNAL,list,25 25 16 20 28 45,"For meteorites, magnetic rocks, forests, castles, cities and citadels: how far off it is sensed, in hexagons."
+life,PRIZE_AGE,list,0 0 0 15 50 120,"For meteorites, magnetic rocks, forests, castles, cities and citadels: the age at which life becomes this, in turns at a middling pace."
+life,PRIZE_SIGNAL,list,25 25 16 22 50 140,"For meteorites, magnetic rocks, forests, castles, cities and citadels: how far off it is sensed, in hexagons."
 life,BUILDS,f32,0.1,How likely a settlement that is old enough is to try to advance each turn.
 life,POWER_CURVE,f32,1.5,How steeply the mass of a rock grows with the size of its impact.
 life,TOWN_SHARE,f32,0.25,Share of the land around a city or citadel that is towns rather than farms.
 life,HINTERLAND,usize,8,"How far highways and farmland are laid out around a city, in hexagons."
 glacier,HEAD,f32,0.05,The front share of a glacier's length that counts as its head when glaciers meet.
+glacier,CUT_MOST,f32,0.35,The most of its mass that a glacier can lose to one cut. Cuts nearer the tail take less.
+glacier,CUT_LEAST,f32,0.03,"A cut that would take a smaller share than this does nothing, so running along a glacier does not cut it over and over."
+glacier,HEFT,f32,0.13,"How much width slows a glacier: at 0.13 one 5 hexagons wide goes at 81% of its top speed, and one 20 wide at 68%."
+glacier,HEAD_MOST,f32,1.5,"The most of a long glacier that counts as its head, against the length of the triangle at its front."
 glacier,TRAIL_SPACING,f32,0.115,Distance between remembered points along the body. In hexagon widths.
 glacier,SPEED_RANGE,pair,0.46 2.3,"Slowest and fastest top speed, in hexagons a second."
 glacier,WIDER_AT,f32,15,Mass at which a glacier becomes 2 hexagons wide.
@@ -123,12 +130,12 @@ glacier,TURN_WAIT_RANGE,pair,0 3,Fewest and most hexagons between turns.
 glacier,TURNING_SPEED,f32,0.75,Speed kept while turning.
 glacier,SEA_SPEED,f32,0.3,Speed kept in open sea.
 glacier,SEA_GROWTH,f32,0.25,Growth kept in open sea.
-glacier,CLIMB_EFFECT,f32,1.4,How much each level of a climb slows a glacier.
+glacier,CLIMB_EFFECT,f32,1.1,How much each level of a climb slows a glacier.
 glacier,CLIMB_RELIEF,f32,0.2,Each hexagon of width beyond the first takes off this share of what climbing costs.
 glacier,DESCENT_EFFECT,f32,0.7,How much each level down speeds it up.
 glacier,FASTEST_DESCENT,f32,3.5,The most a descent can multiply its speed.
 glacier,THAW,f32,0.002,The share of its mass a glacier loses each turn in temperate land.
-glacier,SURFACE_THAW,f32,0.35,"Mass it loses besides, whatever its size. That is nothing to a wide glacier, but a small one does not outlast a hot age far from the poles."
+glacier,SURFACE_THAW,f32,5,"Mass it loses besides, whatever its size. That is nothing to a wide glacier, but a small one does not outlast a hot age far from the poles."
 glacier,LEAST,f32,0.5,"With less mass than this, nothing is left."
 glacier,RUNOFF,f32,10,"Meltwater each turn for each hexagon of width, in hexagons one level deep."
 glacier,TAIL_THAW,f32,1,"Hexagons that melt off the tail each turn in temperate land, for a glacier one hexagon wide. Wider ones melt back slower."
@@ -138,7 +145,7 @@ glacier,TAIL_WATER,f32,10,"Meltwater from each hexagon of tail, for each hexagon
 glacier,MAGMA_DETOUR,f32,60,Hexagons a route goes out of its way to avoid one of magma.
 glacier,SEARCH_LIMIT,usize,1500000,Places to look at before giving up on finding a route.
 glacier,RESPONSE,f32,3,"How quickly the speed settles on its new value, per second."
-glacier,START_SPEED,f32,0.92,"Top speed of permafrost, in hexagons a second."
+glacier,START_SPEED,f32,1.3,"Top speed of permafrost, in hexagons a second."
 glacier,START_TURN_WAIT,f32,1,Hexagons permafrost must cross between turns.
 glacier,THAW_WARMTH,pair,0.05 0.3,"Thawing begins at this warmth, and reaches its usual rate this much above that."
 glacier,SURFACE_WARMTH,f32,0.2,"No surface thaw below this warmth, so small glaciers are safe in the cold."
@@ -149,11 +156,14 @@ travel,SWEEP_EVERY,u32,3,Ticks between clearing and wearing down the ground arou
 travel,SPROUT_EVERY,u32,10,"Turns between new streams of meltwater from the back of a glacier, left and right in turn."
 travel,SPROUT_LASTS,u32,40,Turns that such a stream runs.
 travel,SPROUT_LENGTH,usize,20,"Hexagons it cuts through beyond the glacier's own width, to leave the ground it has chilled."
+travel,DELUGE,f32,60,"Floodwater that bursts from a glacier each turn as an ice age ends, for each hexagon of width, in hexagons one level deep."
+travel,DELUGE_LENGTH,usize,8,Hexagons a flood cuts through beyond the glacier's own width.
+travel,DELUGE_LASTS,u32,12,Turns that the stream of a flood runs on.
 travel,POUR_EVERY,u32,3,"Turns between letting meltwater run, all at once: searching out its way takes a while."
 rivals,ATTENTION,f32,0.05,"How likely a rival without a course is to pick one each tick. Like people, they take a moment."
 rivals,PLANS_AHEAD,usize,3,Rivals add to their course once this many hexagons or fewer are left of it.
 rivals,FORESIGHT,usize,10,"The longest course a rival picks at once, in hexagons."
-rivals,WARY,f32,25,"How far off rivals notice each other, in hexagons."
+rivals,WARY,f32,60,"How far off rivals notice each other, in hexagons."
 rivals,BOLD,f32,1.25,"How much stronger one must be before it hunts another, or is feared."
 rivals,HUNTER,usize,3,"Below this many hexagons wide, a rival leaves others alone: staying alive is hard enough."
 rivals,WANDER,f32,0.3,Rivals choosing a course: weight of pure chance.
@@ -182,10 +192,10 @@ view,DUNE_HEIGHT,f32,0.55,"Wild skin: height of sand dunes, in hexagon widths."
 view,DUNE_LENGTH,f32,4.5,"Wild skin: distance from one dune to the next, in hexagon widths."
 view,CRAG_HEIGHT,f32,0.7,"Wild skin: height of the sharp rock left by glaciers and magma, in hexagon widths."
 view,SHARDS,f32,90,Wild skin: pieces of rock pushed along by a glacier.
-view,CRAGS,f32,900,The most splinters of ice standing on one glacier.
+view,BLOCKS,usize,2600,The most blocks of ice drawn on one glacier.
 view,CLOSE,f32,20,Within this many hexagons of the point in view a glacier is drawn in full detail.
 view,RINGS,usize,700,The most cross-sections drawn of one glacier.
-view,CRAG_TALL,f32,1.7,"Height of the splinters of ice, against the thickness of the glacier."
+view,BLOCK_TALL,f32,0.7,"Height of the broken blocks on top of a glacier, against their width."
 view,CANYON_STEP,f32,0.75,"Wild skin: height of each step in a canyon wall, in levels."
 view,SAND,text,#8a5f38 #dcb98a,Wild skin: colours of the low and high parts of a dune.
 view,SNAPSHOT_EVERY,f32,60,"Seconds between saving the whole game, so that opening it again is quick."

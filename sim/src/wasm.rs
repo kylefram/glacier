@@ -373,7 +373,7 @@ impl WebGame {
 
     #[wasm_bindgen(getter)]
     pub fn top_speed(&self) -> f32 {
-        self.0.me().glacier.top_speed * crate::DT
+        self.0.me().glacier.cruise() * crate::DT
     }
 
     #[wasm_bindgen(getter)]

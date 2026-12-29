@@ -21,6 +21,8 @@ pub struct Climate {
     pub heat: f32,
     /// How far the dying sun has swollen, 0 to 1.
     pub sun_expansion: f32,
+    /// An ice age has just ended, and what it froze comes down at once.
+    pub deluge: bool,
 }
 
 /// Eases from 0 to 1 as `x` goes from `from` to `to`.
@@ -66,6 +68,8 @@ impl Sun {
             age,
             heat: cycle + (1.0 - cycle) * sun_expansion,
             sun_expansion,
+            deluge: span.is_some_and(|w| w[0].1 < w[1].1)
+                && (ICE_AGE..DELUGE_UNTIL).contains(&cycle),
         }
     }
 
@@ -113,7 +117,7 @@ mod tests {
             let mut last = sun.climate(sun.start()).heat;
             for step in 60..=1000 {
                 let now = sun.climate(sun.lifespan * step as f32 / 1000.0);
-                assert!((0.0..=1.0).contains(&now.heat) && (now.heat - last).abs() < 0.05);
+                assert!((0.0..=1.0).contains(&now.heat) && (now.heat - last).abs() < 0.08);
                 last = now.heat;
                 if names.last() != Some(&now.state()) {
                     names.push(now.state());

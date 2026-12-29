@@ -57,6 +57,8 @@ let mirror = false;
 /** The age the planet was in when last looked at, to show a new one. */
 let state = "";
 let lastHeat = 0;
+/** Its mass a moment ago, to show when it is shrinking. */
+let weighed = { mass: 0, at: 0 };
 
 const IDLE = number("view", "IDLE");
 /** Real seconds since the last tick. */
@@ -270,6 +272,12 @@ function showStatus() {
   lastHeat = heat;
   style.setProperty("--sun", `${20 + 40 * sunExpansion}px`);
   style.setProperty("--sunlight", `hsl(${Math.round(48 - 40 * sunExpansion)} 100% 60%)`);
+  const now = performance.now();
+  if (now - weighed.at > 1500) {
+    // Losing a hundredth of itself in this time is a danger; less is just weather.
+    $("glacier").classList.toggle("melting", game.mass < weighed.mass * 0.99);
+    weighed = { mass: game.mass, at: now };
+  }
   setText("widths", String(game.widths));
   $("glacier").ariaValueNow = String(game.widths);
   $("glacier").style.setProperty("--grown", `${game.growth * 100}%`);

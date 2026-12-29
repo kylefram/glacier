@@ -499,9 +499,10 @@ impl Planet {
         channel
     }
 
-    /// Water wears down its bed and shores, dries up in great heat, and makes the land near it damp.
+    /// Water wears down its bed and shores, seeps away, dries up in great heat, and makes the land near it damp.
     fn turn_water(&mut self, rng: &mut Rng, climate: &Climate) {
-        let dried = RAIN_EVERY as f32 * EVAPORATION * (climate.heat - WARM_AGE).max(0.0);
+        let dried =
+            RAIN_EVERY as f32 * (SEEPAGE + EVAPORATION * (climate.heat - WARM_AGE).max(0.0));
         for tile in std::mem::take(&mut self.wet) {
             self.water[tile] = (self.water[tile] - dried).max(0.0);
             let flowed = climate.age - self.streamed[tile];
@@ -860,6 +861,7 @@ mod tests {
         age: 5_000.0,
         heat: 0.4,
         sun_expansion: 0.0,
+        deluge: false,
     };
     const COLD: Climate = Climate { heat: 0.1, ..MILD };
     const HOT: Climate = Climate { heat: 0.65, ..MILD };

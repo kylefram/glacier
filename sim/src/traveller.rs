@@ -114,6 +114,9 @@ impl Traveller {
                 turns_left: SPROUT_LASTS,
             });
         }
+        if climate.deluge {
+            self.burst(planet, age, turn);
+        }
         for sprout in &mut self.sprouts {
             sprout.turns_left -= 1;
             for &tile in &sprout.channel {
@@ -132,6 +135,37 @@ impl Traveller {
             channel[channel.len() - 1]
         };
         planet.pour(spring, std::mem::take(&mut self.water), age);
+    }
+
+    /// At the end of an ice age a flood bursts from its sides: every other turn right behind the
+    /// head, where its player can aim it, and otherwise further and further back.
+    fn burst(&mut self, planet: &mut Planet, age: f32, turn: u32) {
+        let body: Vec<Vec3> = self.glacier.body().collect();
+        let widths = self.glacier.widths();
+        let behind = 1 + widths / 3;
+        let i = if turn.is_multiple_of(2) {
+            behind
+        } else {
+            behind + turn as usize * 5
+        } % body.len();
+        let at = body[i];
+        let ahead = if i == 0 {
+            at + self.glacier.heading
+        } else {
+            body[i - 1]
+        };
+        let left = (turn / 2).is_multiple_of(2);
+        let side = at.cross(ahead - at) * if left { 1.0 } else { -1.0 };
+        let Some(to) = side.try_normalize() else {
+            return;
+        };
+        let from = planet.tiles.at(at);
+        let channel = planet.cut_channel(from, to, DELUGE_LENGTH + widths);
+        planet.pour(channel[channel.len() - 1], DELUGE * widths as f32, age);
+        self.sprouts.push(Sprout {
+            channel,
+            turns_left: DELUGE_LASTS,
+        });
     }
 
     /// Moves on by one tick. Returns what it absorbed, with its power.
@@ -251,6 +285,7 @@ mod tests {
             age: 3000.0,
             heat: 0.4,
             sun_expansion: 0.0,
+            deluge: false,
         };
         for turn in 0..60 {
             for _ in 0..30 {
@@ -264,6 +299,15 @@ mod tests {
             let end = planet.tiles.centres[sprout.channel[sprout.channel.len() - 1]];
             assert!(sprout.channel.len() < 2 || (end - tail).dot(back) > 0.0);
         }
+        let water = |planet: &Planet| planet.water.iter().sum::<f32>();
+        let mut poured = |deluge| {
+            climate.deluge = deluge;
+            let before = water(&planet);
+            (60..66).for_each(|turn| me.turn(&mut planet, &climate, turn));
+            water(&planet) - before
+        };
+        let (usual, flood) = (poured(false), poured(true));
+        assert!(flood > 3.0 * usual.max(1.0), "a deluge: {usual} {flood}");
         climate.heat = 0.9;
         me.turn(&mut planet, &climate, 60);
         assert_eq!((me.sprouts(), me.water), (0, 0.0), "it boils away");

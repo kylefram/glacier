@@ -11,19 +11,41 @@ const MAX_RINGS = RINGS + HEAD_RINGS + 2;
 /** Where each point sits across the body. The outer two on each side are the flash skin's outline. */
 const ACROSS = [-1, -0.86, -0.84, -0.7, -0.5, -0.25, 0, 0.25, 0.5, 0.7, 0.84, 0.86, 1];
 const WIDE = ACROSS.length;
-const CRAGS = number("view", "CRAGS");
-const CRAG_TALL = number("view", "CRAG_TALL");
+/** The same for the lit skins, whose sides are sheer walls. */
+const SLAB = ACROSS.map((x) => (Math.abs(x) === 0.86 ? Math.sign(x) * 0.97 : Math.abs(x) === 0.84 ? Math.sign(x) * 0.95 : x));
+const BLOCKS = number("view", "BLOCKS");
+const BLOCK_TALL = number("view", "BLOCK_TALL");
+const WHITE = new THREE.Color("#f4fbff");
+const BLUE = new THREE.Color("#4fb0ea");
 /** An equilateral triangle's height, for each unit of half its side. */
 export const HEAD_LENGTH = Math.sqrt(3);
 
 /** From 0 to 1, always the same for the same number. */
 const chance = (i: number) => Math.abs(Math.sin(i * 12.9898) * 43758.5453) % 1;
 
+/** A rough block of ice, one unit tall: white on top and blue toward its foot, where light has come through ice. */
+function block(): THREE.BufferGeometry {
+  const shape = new THREE.CylinderGeometry(0.5, 0.62, 1, 6, 2).translate(0, 0.5, 0);
+  const at = shape.getAttribute("position");
+  const [foot, top] = [new THREE.Color("#3d9ddb"), new THREE.Color("#ffffff")];
+  const colors: number[] = [];
+  for (let i = 0; i < at.count; i++) {
+    const [x, y, z] = [at.getX(i), at.getY(i), at.getZ(i)];
+    // Corners that meet must move alike.
+    const luck = chance(Math.round(x * 50) * 7 + Math.round(y * 2) * 31 + Math.round(z * 50) * 13 + 5);
+    const out = 0.82 + 0.36 * luck;
+    at.setXYZ(i, x * out, y === 1 ? 0.8 + 0.25 * luck : y, z * out);
+    colors.push(...foot.clone().lerp(top, Math.min(y * 1.6, 1)).toArray());
+  }
+  shape.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+  return shape;
+}
+
 /** The glacier: one continuous strip along the trail, with a triangle for a head. */
 export class Body {
   readonly mesh: THREE.Mesh;
-  /** Splinters of ice that stand on it, leaning the way it travels. */
-  private crags: THREE.InstancedMesh | undefined;
+  /** Blocks of ice: columns that make up its walls, and broken ones packed on top. */
+  private blocks: THREE.InstancedMesh | undefined;
   /** Which way the head points: along its middle, from shoulder to tip. */
   readonly axis = new THREE.Vector3();
   /** Where the tip was drawn, and half the width there. */
@@ -51,11 +73,10 @@ export class Body {
     this.geometry.setIndex(index);
     this.mesh = new THREE.Mesh(this.geometry, skin === "flash" ? flashMaterial() : bodyMaterial(skin === "wild"));
     if (skin !== "flash") {
-      const ice = new THREE.MeshStandardMaterial({ roughness: 0.3, flatShading: true, emissive: "#0a3a66", emissiveIntensity: 0.35 });
-      // A four-sided splinter with its foot in the ice.
-      this.crags = new THREE.InstancedMesh(new THREE.ConeGeometry(0.62, 1, 4, 1, true).translate(0, 0.32, 0), bend(ice, { name: "crags" }), CRAGS);
-      for (let i = 0; i < CRAGS; i++) this.crags.setColorAt(i, new THREE.Color("#2f8fd0").lerp(new THREE.Color("#e2f5ff"), chance(i + 0.3)));
-      this.mesh.add(this.crags);
+      const ice = new THREE.MeshStandardMaterial({ roughness: 0.55, flatShading: true, vertexColors: true, emissive: "#0a3a66", emissiveIntensity: 0.25 });
+      this.blocks = new THREE.InstancedMesh(block(), bend(ice, { name: "blocks" }), BLOCKS);
+      this.blocks.setColorAt(0, WHITE); // makes room for the colours
+      this.mesh.add(this.blocks);
     }
   }
 
@@ -98,6 +119,8 @@ export class Body {
     for (const behind of reached) if (behind > head && behind < whole) rings.push(behind);
     rings.push(whole);
 
+    const lit = this.skin !== "flash";
+    const across = lit ? SLAB : ACROSS;
     const dirs = new Float32Array(rings.length * WIDE * 3);
     const sides: THREE.Vector3[] = [];
     const halves: number[] = [];
@@ -119,11 +142,18 @@ export class Body {
       const half = size * Math.min(behind / head, 1) * (left < taper ? Math.sqrt(left / taper) : 1);
       sides.push(side);
       halves.push(half);
-      ACROSS.forEach((x, k) => p.copy(centre).addScaledVector(side, x * half * (Math.abs(x) === 1 ? 1 + 0.3 * chance(Math.floor(((front - behind) / this.tileWidth) * 2.5) + k) : 1)).normalize().toArray(dirs, (ring * WIDE + k) * 3));
+      across.forEach((x, k) => p.copy(centre).addScaledVector(side, x * half * (!lit && Math.abs(x) === 1 ? 1 + 0.3 * chance(Math.floor(((front - behind) / this.tileWidth) * 2.5) + k) : 1)).normalize().toArray(dirs, (ring * WIDE + k) * 3));
     });
 
     const ground = this.surface(dirs);
-    const lit = this.skin !== "flash";
+    if (lit) {
+      // Ice lies level: sharp rock pokes through it rather than lifting it into spikes.
+      rings.forEach((_, ring) => {
+        const here = ground.subarray(ring * WIDE, (ring + 1) * WIDE);
+        const most = here.reduce((sum, height) => sum + height, 0) / WIDE + 0.3 * this.tileWidth;
+        here.forEach((height, k) => (here[k] = Math.min(height, most)));
+      });
+    }
     const wild = this.skin === "wild";
     const thick = lit ? this.tileWidth * (0.3 + 0.1 * widths) * (wild ? 1.7 : 1) : 0;
     const fill = new THREE.Color("#e6f8ff");
@@ -131,10 +161,10 @@ export class Body {
     const n = new THREE.Vector3();
     rings.forEach((behind, ring) => {
       const tall = thick * Math.min(halves[ring] / size + 0.1, 1);
-      ACROSS.forEach((x, k) => {
+      across.forEach((x, k) => {
         const i = ring * WIDE + k;
-        // In the wild skin the ice stands in broken blocks, which travel with it.
-        const dome = Math.sqrt(1 - x * x) * (wild ? 0.72 + 0.5 * chance(Math.floor(((front - behind) / this.tileWidth) * 1.6) * 31 + Math.floor(k / 2)) : 1);
+        // Flat on top and sheer at the sides, a little uneven, and that travels with the ice.
+        const dome = Math.abs(x) === 1 ? 0 : 0.85 + 0.15 * chance(Math.floor(((front - behind) / this.tileWidth) * 1.6) * 31 + Math.floor(k / 2));
         p.fromArray(dirs, i * 3);
         n.copy(p).multiplyScalar(halves[ring] + tall * 0.3).addScaledVector(sides[ring], (x * tall) / Math.max(dome, 0.25)).normalize();
         n.toArray(this.normal.array, i * 3);
@@ -144,20 +174,21 @@ export class Body {
         this.color.setXYZ(i, r, g, b);
       });
     });
-    this.placeCrags(rings, dirs, sides, halves, ground, thick, size, front, view);
+    this.placeBlocks(rings, dirs, sides, halves, ground, thick, size, front, view);
     this.geometry.setDrawRange(0, (rings.length - 1) * (WIDE - 1) * 6);
     for (const attribute of [this.position, this.normal, this.color, this.along]) attribute.needsUpdate = true;
   }
 
-  /** Each splinter keeps its place in the ice. Further from view there are fewer, larger ones. */
-  private placeCrags(rings: number[], dirs: Float32Array, sides: THREE.Vector3[], halves: number[], ground: Float32Array, thick: number, size: number, front: number, view: THREE.Vector3) {
-    if (!this.crags) return;
-    this.crags.count = 0;
+  /** Each block keeps its place in the ice. Further from view there are fewer, wider ones. */
+  private placeBlocks(rings: number[], dirs: Float32Array, sides: THREE.Vector3[], halves: number[], ground: Float32Array, thick: number, size: number, front: number, view: THREE.Vector3) {
+    if (!this.blocks) return;
+    this.blocks.count = 0;
     const gap = this.tileWidth * 0.3 + size * 0.16;
     const between = gap * 0.8;
     const matrix = new THREE.Matrix4();
     const [foot, up, ahead, across] = Array.from({ length: 4 }, () => new THREE.Vector3());
     const scale = new THREE.Vector3();
+    const tint = new THREE.Color();
     const middle = (WIDE - 1) / 2;
     let ring = 0;
     // Rows are numbered from where the glacier set out, and looked at from the head back.
@@ -174,25 +205,31 @@ export class Body {
       row -= row % sparse || sparse;
       if (here % sparse) continue;
       const half = halves[ring] + (halves[ring + 1] - halves[ring]) * t;
-      const slots = Math.max(Math.round((2 * half) / gap / Math.sqrt(sparse)), 1);
-      if (this.crags.count + slots > CRAGS) break;
+      const slots = Math.max(Math.round((2 * half) / gap / Math.sqrt(sparse)), 1) + 1;
+      if (this.blocks.count + slots > BLOCKS) break;
       for (let slot = 0; slot < slots; slot++) {
         const luck = (k: number) => chance((here % 9973) * 57 + slot * 13 + k);
-        const x = ((slot + 0.15 + 0.7 * luck(1)) / slots) * 2 - 1;
+        // The first and last stand in the walls, and reach down to the ground.
+        const wall = slot === 0 || slot === slots - 1;
+        const x = wall ? (slot ? 0.97 : -0.97) : ((slot + 0.6 * (luck(1) - 0.5)) / (slots - 1)) * 2 - 1;
         const k = Math.round((x + 1) * middle);
         const under = ground[ring * WIDE + k] * (1 - t) + ground[(ring + 1) * WIDE + k] * t;
-        const tall = thick * CRAG_TALL * (0.5 + 0.8 * luck(2) ** 2) * Math.min(half / size + 0.35, 1);
+        const high = thick * Math.min(half / size + 0.1, 1);
+        const wide = gap * (0.95 + 0.5 * luck(5)) * Math.sqrt(sparse);
+        const tall = wall ? high * (0.95 + 0.3 * luck(2)) : Math.min(gap * BLOCK_TALL * (0.5 + luck(2)), thick);
         foot.copy(up).addScaledVector(sides[ring], x * half).normalize();
-        // Leaning ahead, and outward at the sides.
-        const lean = foot.clone().addScaledVector(ahead, 0.3 + 0.5 * luck(3)).addScaledVector(sides[ring], x * 0.45 + (luck(4) - 0.5) * 0.4).normalize();
-        across.crossVectors(lean, ahead).normalize();
+        // Blocks on top have tipped a little, this way and that.
+        const tip = wall ? 0.06 : 0.5;
+        const lean = foot.clone().addScaledVector(ahead, (luck(3) - 0.5) * tip).addScaledVector(sides[ring], (luck(4) - 0.5) * tip).normalize();
+        across.copy(ahead).applyAxisAngle(lean, luck(7) * Math.PI).cross(lean).normalize();
         const front = new THREE.Vector3().crossVectors(across, lean);
-        const wide = gap * (0.8 + 0.6 * luck(5)) * Math.sqrt(sparse);
-        matrix.makeBasis(across, lean, front).scale(scale.set(wide, tall, wide * (0.6 + 0.6 * luck(6))));
-        matrix.setPosition(foot.multiplyScalar(1 + under + thick * 0.55 * Math.sqrt(1 - x * x)));
-        this.crags.setMatrixAt(this.crags.count++, matrix);
+        matrix.makeBasis(across, lean, front).scale(scale.set(wide, tall, wide * (0.7 + 0.4 * luck(6))));
+        matrix.setPosition(foot.multiplyScalar(1 + under + (wall ? 0 : high * 0.75)));
+        this.blocks.setColorAt(this.blocks.count, tint.copy(WHITE).lerp(BLUE, luck(8) < (wall ? 0.3 : 0.12) ? 0.6 + 0.4 * luck(9) : 0.15 * luck(9)));
+        this.blocks.setMatrixAt(this.blocks.count++, matrix);
       }
     }
-    this.crags.instanceMatrix.needsUpdate = true;
+    this.blocks.instanceMatrix.needsUpdate = true;
+    this.blocks.instanceColor!.needsUpdate = true;
   }
 }

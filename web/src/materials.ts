@@ -415,16 +415,16 @@ const WILD_ICE = /* glsl */ `
         float cleft = 1.0 - smoothstep(0.0, 0.16, block);
         crack = max(crack, cleft);
         float old = noise(vec3(bow * 0.7, vAlong.y * 1.4, 21.0));
-        iceColor = mix(${linear("#1f7fc4")}, ${linear("#a9e0f7")}, clamp(old * 0.7 + grain * 0.6 - 0.2, 0.0, 1.0));
+        iceColor = mix(${linear("#3f9fdc")}, ${linear("#d9f1fc")}, clamp(old * 0.7 + grain * 0.6 - 0.2, 0.0, 1.0));
         iceColor = mix(iceColor, ${linear("#04345f")}, crack * 0.85);
-        // Rubble lies along the sides.
-        float rubble = smoothstep(0.62, 0.86, vEdge + (noise(vec3(vAlong * 2.5, 2.0)) - 0.5) * 0.5);
+        // Rubble lies along the foot of the walls.
+        float rubble = smoothstep(0.985, 1.0, vEdge);
         iceColor = mix(iceColor, ${linear("#3a3633")} * (0.4 + 1.3 * noise(vec3(vAlong * 5.0, 4.0))), rubble * 0.85);
         deep = crack * (1.0 - rubble) + 0.25 * (1.0 - old) * (1.0 - rubble);`;
 
 /** The glacier itself: cracked ice. */
 export function bodyMaterial(wild: boolean): THREE.Material {
-  return bend(new THREE.MeshStandardMaterial({ roughness: 0.25, flatShading: wild }), {
+  return bend(new THREE.MeshStandardMaterial({ roughness: 0.25, flatShading: true }), {
     name: wild ? "wild body" : "body",
     uniforms: landUniforms,
     vertex: {

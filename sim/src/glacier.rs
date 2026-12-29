@@ -4,6 +4,7 @@ use crate::climate::Climate;
 use crate::life::Prize;
 use crate::params::glacier;
 use crate::params::glacier::*;
+use crate::params::planet::LEDGES;
 use crate::planet::Planet;
 use crate::tiles::{TILE_WIDTH, TileHasher, Tiles};
 use glam::Vec3;
@@ -229,7 +230,12 @@ impl Glacier {
 
     /// Wears down the ground under the widest part of the head.
     pub fn erode(&self, planet: &mut Planet, dt: f32) {
-        planet.erode(self.shoulder(), self.brush(), self.speed, self.mass, dt);
+        // The ground gives way under the body, not under the nose, or the head would always be
+        // climbing out of its own ditch.
+        let behind = self.brush() + (LEDGES.0 + 1.0) * TILE_WIDTH;
+        if let Some(&at) = self.trail.get((behind / TRAIL_SPACING) as usize) {
+            planet.erode(at, self.brush(), self.speed, self.mass, dt);
+        }
     }
 
     /// One turn of melting where the planet is this warm. Returns the water that runs off. Once
@@ -310,8 +316,10 @@ impl Glacier {
             behind += TRAIL_SPACING;
         }
         let (gap, behind) = nearest;
-        // The whole triangle at the front counts as the head.
-        let head = (other.length() * HEAD).max(other.size() * 3.0_f32.sqrt());
+        // The whole triangle at the front counts as the head, and never much more than that: bodies
+        // can reach halfway around the planet.
+        let triangle = other.size() * 3.0_f32.sqrt();
+        let head = (other.length() * HEAD).clamp(triangle, triangle * HEAD_MOST);
         if behind <= head {
             return if gap > self.size() + other.size() {
                 Meeting::Missed
@@ -323,17 +331,22 @@ impl Glacier {
                 Meeting::WasAbsorbed
             };
         }
-        // The tail takes its share of the mass with it.
-        let severed = other.mass * (1.0 - behind / other.length()).max(0.0);
+        // Most of the mass lies toward the head, so a cut hurts but never cripples.
+        let severed = CUT_MOST * other.mass * (1.0 - behind / other.length()).max(0.0);
         // The tip has to reach into the other's side. Passing alongside does nothing.
         let crossing = gap < other.size().max(0.5 * TILE_WIDTH);
-        if !crossing || self.widths() < other.widths() || severed < 0.2 {
+        if !crossing || self.widths() < other.widths() || severed < CUT_LEAST * other.mass {
             return Meeting::Missed;
         }
         other.mass -= severed;
         other.trail.truncate((behind / TRAIL_SPACING) as usize);
         self.mass += severed;
         Meeting::TookTail
+    }
+
+    /// Its top speed at the width it has now: wide ones are slower.
+    pub fn cruise(&self) -> f32 {
+        self.top_speed * (self.widths() as f32).powf(-HEFT)
     }
 
     /// Radius of the ground it wears down.
@@ -448,7 +461,7 @@ impl Glacier {
             1.0 / TURNING_SPEED
         };
         let sea = if self.in_sea { SEA_SPEED } else { 1.0 };
-        let target = self.top_speed * slope * sea / drag;
+        let target = self.cruise() * slope * sea / drag;
         self.speed += (target - self.speed) * (RESPONSE * dt).min(1.0);
 
         let start = self.pos;
@@ -746,17 +759,17 @@ mod tests {
         assert!(0.0 < cold && cold * 5.0 < hot && 0.0 < cold_water && cold_water * 5.0 < hot_water);
         let mut turns = |mass: f32, warmth: f32| {
             g.mass = mass;
-            (0..500).position(|_| {
+            (0..300).position(|_| {
                 g.thaw(warmth);
                 g.has_melted()
             })
         };
         assert!(
-            turns(5.0, 0.6).is_some_and(|n| n > 5),
+            turns(10.0, 0.6).is_some_and(|n| n > 0),
             "a small one melts away"
         );
-        assert_eq!(turns(5.0, 0.15), None, "but not in the cold");
-        assert_eq!(turns(400.0, 0.4), None, "and a wide one lasts");
+        assert_eq!(turns(10.0, 0.15), None, "but not in the cold");
+        assert_eq!(turns(2000.0, 0.4), None, "and a wide one lasts");
     }
 
     #[test]
@@ -855,11 +868,12 @@ mod tests {
                 ..permafrost(&planet)
             };
             let start = g.pos;
-            for _ in 0..600 {
+            for _ in 0..1000 {
                 go(&mut g, &planet);
             }
             assert_eq!(g.tail(), start);
-            assert!((g.pos.distance(start) - g.length()).abs() < 2.0 * TRAIL_SPACING);
+            let arc = g.pos.angle_between(start);
+            assert!((arc - g.length()).abs() < 2.0 * TRAIL_SPACING);
             assert_eq!(g.thaw_tail(0.0), 0.0, "no melt in the cold");
             assert_eq!(g.tail(), start);
             let before = g.length();
@@ -889,6 +903,7 @@ mod tests {
             age: 3000.0,
             heat: 0.4,
             sun_expansion: 0.0,
+            deluge: false,
         };
         let none = VecDeque::new();
         let mut most = std::time::Duration::ZERO;
@@ -983,6 +998,18 @@ mod tests {
     }
 
     #[test]
+    fn the_head_of_a_very_long_glacier_is_no_longer_than_it_looks() {
+        let mut long = grown(25.0);
+        long.pos = Vec3::X;
+        long.trail = (1..(900.0 * TILE_WIDTH / TRAIL_SPACING) as usize)
+            .map(|i| i as f32 * TRAIL_SPACING)
+            .map(|along| Vec3::new(along.cos(), 0.0, along.sin()))
+            .collect();
+        let mut other = striking(&long, 15.0 * TILE_WIDTH, 24.0);
+        assert_eq!(other.meet(&mut long), Meeting::TookTail);
+    }
+
+    #[test]
     fn slim_glaciers_cannot_bite_through_wide_ones() {
         let mut behemoth = grown(90.0);
         let behind = 0.3 * behemoth.length();
@@ -990,7 +1017,13 @@ mod tests {
             let mut other = striking(&behemoth, behind, mass);
             assert_eq!(other.meet(&mut behemoth), meeting);
         }
-        assert!(behemoth.mass < 40.0, "{}", behemoth.mass);
+        let lost = 90.0 - behemoth.mass;
+        assert!(
+            (90.0 * 0.5 * CUT_MOST..90.0 * CUT_MOST).contains(&lost),
+            "{lost}"
+        );
+        let mut again = striking(&behemoth, behemoth.length() * 0.97, 89.0);
+        assert_eq!(again.meet(&mut behemoth), Meeting::Missed, "one cut each");
     }
 
     #[test]

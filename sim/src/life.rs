@@ -518,6 +518,7 @@ mod tests {
         age: 5_000.0,
         heat: 0.45,
         sun_expansion: 0.0,
+        deluge: false,
     };
 
     /// A planet with a river running into lakes, and the life that gathers there.
@@ -615,7 +616,18 @@ mod tests {
         for _ in 0..40 {
             planet.turn(&mut rng, &MILD);
         }
-        assert!(moat.iter().all(|&t| planet.magma[t] < 0.5), "it sets again");
+        // A city nearby may at once raise a citadel of its own, whose moat can share a side with this.
+        let standing = life.patches.iter().filter(|p| p.prize == Prize::Citadel);
+        let shared: Vec<usize> = standing
+            .flat_map(|p| {
+                planet
+                    .tiles
+                    .rings(p.centre, CITADEL + 1)
+                    .swap_remove(CITADEL + 1)
+            })
+            .collect();
+        let mut old = moat.iter().filter(|t| !shared.contains(t));
+        assert!(old.all(|&t| planet.magma[t] < 0.5), "it sets again");
     }
 
     #[test]

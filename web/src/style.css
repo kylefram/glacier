@@ -16,6 +16,10 @@ button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 /* A hexagon that fills up toward the next width. */
 #glacier { position: fixed; left: 20px; bottom: 20px; width: 72px; height: 82px; display: grid; place-items: center; background: #05080fa0; clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%); }
 #glacier i { position: absolute; left: 0; right: 0; bottom: 0; height: var(--grown); background: linear-gradient(#bfe6f8, #5cb0dc); transition: height 0.4s; }
+#glacier.melting { animation: melting 0.8s ease-in-out infinite alternate; }
+#glacier.melting i { background: linear-gradient(#ffb199, #ff3b1f); }
+@keyframes melting { to { background: #a3200e; } }
+body.idle #glacier.melting { opacity: 1 !important; }
 #glacier b { position: relative; font-size: 28px; text-shadow: 0 1px 5px #05202d, 0 0 2px #05202d; }
 #planet { position: fixed; right: 20px; top: 20px; width: 60px; display: grid; justify-items: center; gap: 10px; }
 #sun { width: var(--sun); height: var(--sun); border-radius: 50%; background: var(--sunlight); box-shadow: 0 0 16px var(--sunlight); }
