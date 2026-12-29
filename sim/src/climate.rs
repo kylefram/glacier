@@ -1,5 +1,5 @@
-//! The state of a planet follows from one thing: how hot its sun is. The sun swings between hot
-//! and cold, never quite the same way twice, and finally expands. Ages are in millions of years.
+//! How hot the planet is. The heat eases from one turning point to the next, never quite the same way
+//! twice, until the sun swells. Times are in real minutes since the glacier set out.
 
 use crate::Rng;
 pub use crate::params::climate::*;
@@ -7,22 +7,19 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
 pub struct Sun {
-    pub lifespan: f32,
-    /// The hottest and coldest moments, in turn, as (age, heat). In between it eases from one to
-    /// the next.
-    extremes: Vec<(f32, f32)>,
+    /// When it has burnt the planet.
+    pub life: f32,
+    /// The turning points in order, as (minute, heat).
+    turns: Vec<(f32, f32)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Climate {
-    /// Age of the galaxy when it is like this.
-    pub age: f32,
-    /// 0 frozen, about 0.4 temperate, 1 molten.
+    pub minute: f32,
+    /// 0 frozen, about 0.45 mild, 1 molten.
     pub heat: f32,
     /// How far the dying sun has swollen, 0 to 1.
-    pub sun_expansion: f32,
-    /// An ice age has just ended, and what it froze comes down at once.
-    pub deluge: bool,
+    pub swelling: f32,
 }
 
 /// Eases from 0 to 1 as `x` goes from `from` to `to`.
@@ -33,71 +30,60 @@ fn ease(from: f32, to: f32, x: f32) -> f32 {
 
 impl Sun {
     pub fn new(rng: &mut Rng) -> Self {
-        let lifespan = rng.range(LIFESPAN);
-        // Too hot for water at first, and then the first ice age.
-        let mut extremes = vec![(START * lifespan, rng.range(FIRST_HEAT))];
-        let mut age = rng.range(FIRST_COLD) * lifespan;
-        let mut cold = true;
-        while age < lifespan {
-            let heat = if cold {
-                rng.range(COLD_HEAT)
+        let life = rng.range(LIFE);
+        let cold = rng.range(COLD_HEAT);
+        let mut turns = vec![(0.0, cold), (COLD_START, cold)];
+        let mut minute = COLD_START;
+        // The first thaw is a mild one, to learn from.
+        let (mut hot_next, mut mild) = (true, true);
+        while minute < life {
+            minute += rng.range(GAP);
+            let heat = if mild {
+                MILD_HEAT
+            } else if hot_next {
+                HOT_HEAT
             } else {
-                rng.range(HOT_HEAT)
+                COLD_HEAT
             };
-            extremes.push((age, heat));
-            // From hot to cold in 2 to 5 real minutes, so a glacier sees many ice ages.
-            age += rng.range(SWING);
-            cold = !cold;
+            turns.push((minute, rng.range(heat)));
+            // A mild spell can lead either way. Hot and cold otherwise take turns.
+            hot_next = if mild { rng.unit() < 0.5 } else { !hot_next };
+            mild = !mild && rng.unit() < MILD_CHANCE;
         }
-        extremes.push((age, 0.6));
-        Self { lifespan, extremes }
+        Self { life, turns }
     }
 
-    fn expansion(&self, age: f32) -> f32 {
-        ease(SWELLING, 1.0, age / self.lifespan)
-    }
-
-    pub fn climate(&self, age: f32) -> Climate {
-        let spans = self.extremes.windows(2);
-        let span = spans.into_iter().find(|w| age <= w[1].0);
-        let cycle = span.map_or(0.6, |w| {
-            w[0].1 + (w[1].1 - w[0].1) * ease(w[0].0, w[1].0, age)
-        });
-        let sun_expansion = self.expansion(age);
+    pub fn climate(&self, minute: f32) -> Climate {
+        let [from, to] = self.around(minute);
+        let heat = from.1 + (to.1 - from.1) * ease(from.0, to.0, minute);
+        let swelling = ease(SWELLING * self.life, self.life, minute);
         Climate {
-            age,
-            heat: cycle + (1.0 - cycle) * sun_expansion,
-            sun_expansion,
-            deluge: span.is_some_and(|w| w[0].1 < w[1].1)
-                && (ICE_AGE..DELUGE_UNTIL).contains(&cycle),
+            minute,
+            heat: heat + (1.0 - heat) * swelling,
+            swelling,
         }
     }
 
-    /// The age at which planets take their first glaciers: still bare rock.
-    pub fn start(&self) -> f32 {
-        START * self.lifespan
+    /// Where the heat is going: the next turning point, as (minutes until then, heat).
+    pub fn forecast(&self, minute: f32) -> (f32, f32) {
+        if minute > SWELLING * self.life {
+            return (self.life - minute, 1.0);
+        }
+        let [_, to] = self.around(minute);
+        (to.0 - minute, to.1)
+    }
+
+    fn around(&self, minute: f32) -> [(f32, f32); 2] {
+        let next = self.turns.partition_point(|t| t.0 <= minute);
+        let next = next.clamp(1, self.turns.len() - 1);
+        [self.turns[next - 1], self.turns[next]]
     }
 }
 
 impl Climate {
-    /// Cool enough for water. In a hot age whatever melts boils away, and lakes dry up.
-    pub fn has_water(&self) -> bool {
-        self.heat < WARM_AGE
-    }
-
-    /// The state of the world, which is only a name for its temperature.
-    pub fn state(&self) -> &'static str {
-        if self.sun_expansion > 0.2 {
-            "Expanding sun"
-        } else if self.heat < ICE_AGE {
-            "Ice age"
-        } else if self.heat < COOL_AGE {
-            "Cool age"
-        } else if self.heat < WARM_AGE {
-            "Warm age"
-        } else {
-            "Hot age"
-        }
+    /// How much of the way from the first thaw to a standstill: 0 in the cold, 1 when very hot.
+    pub fn thaw(&self) -> f32 {
+        ((self.heat - THAW) / (STANDSTILL - THAW)).clamp(0.0, 1.0)
     }
 }
 
@@ -105,50 +91,42 @@ impl Climate {
 mod tests {
     use super::*;
 
-    fn suns() -> impl Iterator<Item = Sun> {
-        (0..200).map(|seed| Sun::new(&mut Rng::new(seed)))
-    }
-
     #[test]
-    fn worlds_swing_between_hot_and_cold_until_the_sun_expands() {
-        let mut stories = std::collections::HashSet::new();
-        for sun in suns() {
-            let mut names = Vec::new();
-            let mut last = sun.climate(sun.start()).heat;
-            for step in 60..=1000 {
-                let now = sun.climate(sun.lifespan * step as f32 / 1000.0);
-                assert!((0.0..=1.0).contains(&now.heat) && (now.heat - last).abs() < 0.08);
+    fn the_heat_swings_without_jumps_from_a_cold_start_to_a_burning_end() {
+        let (mut icy, mut hot, mut mild) = (0, 0, 0);
+        for seed in 0..200 {
+            let sun = Sun::new(&mut Rng::new(seed));
+            let mut last = sun.climate(0.0).heat;
+            let mut minute = 0.0;
+            while minute < sun.life {
+                let now = sun.climate(minute);
+                assert!((0.0..=1.0).contains(&now.heat));
+                assert!((now.heat - last).abs() < 0.05, "{last} {}", now.heat);
+                assert!(minute > COLD_START || now.thaw() == 0.0, "time to set out");
                 last = now.heat;
-                if names.last() != Some(&now.state()) {
-                    names.push(now.state());
-                }
+                minute += 0.05;
             }
-            assert_eq!(names[..4], ["Hot age", "Warm age", "Cool age", "Ice age"]);
-            assert!(names.iter().filter(|&&n| n == "Ice age").count() >= 5);
-            assert_eq!(names.last(), Some(&"Expanding sun"));
-            assert!(last > 0.95);
-            stories.insert(names);
+            assert!(sun.climate(sun.life).heat > 0.99);
+            for (_, heat) in &sun.turns {
+                *match *heat {
+                    h if h < THAW => &mut icy,
+                    h if h < HOT_HEAT.0 => &mut mild,
+                    _ => &mut hot,
+                } += 1;
+            }
         }
-        println!("{} different stories", stories.len());
-        assert!(stories.len() > 30);
+        println!("{icy} cold, {mild} mild and {hot} hot turning points");
+        assert!(icy > 800 && hot > 600 && mild > 800);
     }
 
     #[test]
-    fn the_first_ice_age_comes_early_in_the_planets_life() {
-        for sun in suns() {
-            assert!(!sun.climate(sun.start()).has_water(), "dry at first");
-            let first = |cold: fn(&Climate) -> bool| {
-                let mut shares = (0..1000)
-                    .map(|i| i as f32 / 1000.0)
-                    .skip_while(|s| *s < START);
-                shares.find(|share| cold(&sun.climate(share * sun.lifespan)))
-            };
-            let water = first(Climate::has_water).unwrap();
-            let ice = first(|climate| climate.heat < ICE_AGE).unwrap();
-            assert!(
-                water < 0.17 && (water..0.22).contains(&ice),
-                "{water} {ice}"
-            );
+    fn the_forecast_comes_true() {
+        let sun = Sun::new(&mut Rng::new(3));
+        for i in 0..500 {
+            let minute = i as f32 * 0.1;
+            let (wait, heat) = sun.forecast(minute);
+            assert!((0.0..=GAP.1.max(COLD_START)).contains(&wait));
+            assert!((sun.climate(minute + wait).heat - heat).abs() < 1e-3);
         }
     }
 }

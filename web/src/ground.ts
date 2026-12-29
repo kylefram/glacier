@@ -1,8 +1,7 @@
 import * as THREE from "three";
 import { grid_pentagons, grid_steps, grid_tiles, grid_weights } from "../pkg/sim.js";
 import { type Board, ROW } from "./board";
-import type { Skin } from "./look";
-import { flashLandMaterial, flashMaterial, landMaterial, landUniforms, RELIEF } from "./materials";
+import { landMaterial, landUniforms, RELIEF } from "./materials";
 
 const RINGS = 230;
 const SPOKES = 256;
@@ -29,7 +28,7 @@ export class Ground {
   private fixed: THREE.DataTexture[];
   private painted = -1;
 
-  constructor(private board: Board, skin: Skin) {
+  constructor(private board: Board) {
     const points = new Float32Array((RINGS + 1) * SPOKES * 3);
     const index: number[] = [];
     for (let ring = 0; ring <= RINGS; ring++) {
@@ -57,7 +56,7 @@ export class Ground {
     [landUniforms.gridTiles.value, landUniforms.gridWeights.value] = this.fixed;
     landUniforms.gridSteps.value = grid_steps();
     landUniforms.pentagons.value = Array.from({ length: 12 }, (_, i) => new THREE.Vector3().fromArray(pentagons, i * 3));
-    this.mesh = new THREE.Mesh(this.geometry, skin === "flash" ? flashLandMaterial() : landMaterial(skin === "wild"));
+    this.mesh = new THREE.Mesh(this.geometry, landMaterial());
   }
 
   /** Sends what has changed to the graphics card. */
@@ -76,36 +75,6 @@ export class Ground {
   dispose() {
     for (const texture of [this.tiles, ...this.fixed]) texture.dispose();
   }
-}
-
-/** Two-tone cones for the flash skin, on the hexagons nothing can enter. */
-export function flashPeaks(board: Board, tileWidth: number): THREE.Mesh {
-  const position: number[] = [];
-  const colors: number[] = [];
-  for (const tile of board.peaks) {
-    const centre = board.centre(tile);
-    const right = new THREE.Vector3(centre.y, centre.z, centre.x).cross(centre).normalize();
-    const ahead = centre.clone().cross(right);
-    const at = (k: number, up: number) => {
-      const angle = (k / 6) * 2 * Math.PI;
-      const wide = 0.7 * tileWidth * (1 - up);
-      return centre.clone().addScaledVector(right, Math.cos(angle) * wide).addScaledVector(ahead, Math.sin(angle) * wide)
-        .setLength(1 + 2.4 * tileWidth * up).toArray();
-    };
-    for (let k = 0; k < 6; k++) {
-      const [a, b] = [k, k + 1];
-      position.push(...at(a, 0), ...at(b, 0), ...at(b, 0.65), ...at(a, 0), ...at(b, 0.65), ...at(a, 0.65));
-      position.push(...at(a, 0.65), ...at(b, 0.65), ...at(a, 1));
-      for (let v = 0; v < 9; v++) {
-        const { r, g, b } = new THREE.Color(v < 6 ? "#8d8494" : "#ffffff").multiplyScalar(k % 2 ? 0.86 : 1);
-        colors.push(r, g, b);
-      }
-    }
-  }
-  const geometry = new THREE.BufferGeometry()
-    .setAttribute("position", new THREE.Float32BufferAttribute(position, 3))
-    .setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
-  return new THREE.Mesh(geometry, flashMaterial());
 }
 
 /** Heights as they are drawn. */

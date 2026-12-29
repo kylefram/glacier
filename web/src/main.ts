@@ -1,10 +1,10 @@
 import { Vector3, WebGLRenderer } from "three";
-import { Game, prize_mass } from "../pkg/sim.js";
+import { Game } from "../pkg/sim.js";
 import { Board } from "./board";
-import { PRIZES, readClimate, readRivals, type Rival, type Skin } from "./look";
+import { readClimate } from "./look";
 import { PlanetMap } from "./map";
-import { number } from "./params";
-import { keep, kept, load, type Command, remove, type Save, store } from "./save";
+import { number, text } from "./params";
+import { keep, kept, load, remove, type Save, store } from "./save";
 import { PlanetScene } from "./scene";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -21,11 +21,6 @@ fast.onclick = () => (fast.ariaPressed = String(fast.ariaPressed !== "true"));
 const renderer = new WebGLRenderer({ canvas: $<HTMLCanvasElement>("view"), antialias: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 
-/** As on a clock: 4:05 or 1:04:05. */
-function duration(seconds: number): string {
-  const two = (n: number) => String(Math.floor(n) % 60).padStart(2, "0");
-  return seconds < 3600 ? `${Math.floor(seconds / 60)}:${two(seconds)}` : `${Math.floor(seconds / 3600)}:${two(seconds / 60)}:${two(seconds)}`;
-}
 /** Lights the edges of the screen for a moment: what happened is told in colour. */
 function glow(color: string) {
   $("glow").style.setProperty("--glow", color);
@@ -38,10 +33,11 @@ function stir(grew: boolean) {
 const COLD = "#8fd8ff";
 const HARM = "#ff3b1f";
 const GAIN = "#ffe9a8";
+const FLOAT_FROM = number("view", "FLOAT_FROM");
 const randomSeed = () => Math.floor(Math.random() * 2 ** 32);
 
 function read(game: Game) {
-  return { pos: new Vector3().fromArray(game.position()), heading: new Vector3().fromArray(game.heading()), rivals: readRivals(game) };
+  return { pos: new Vector3().fromArray(game.position()), heading: new Vector3().fromArray(game.heading()) };
 }
 
 let game: Game;
@@ -52,15 +48,9 @@ let board: Board;
 let previous: ReturnType<typeof read>;
 let current: ReturnType<typeof read>;
 let plannedFrom = -1;
-/** The rear-view mirror is up. */
-let mirror = false;
-/** The age the planet was in when last looked at, to show a new one. */
-let state = "";
-let lastHeat = 0;
 /** Its mass a moment ago, to show when it is shrinking. */
 let weighed = { mass: 0, at: 0 };
 
-const IDLE = number("view", "IDLE");
 /** Real seconds since the last tick. */
 let unspent = 0;
 
@@ -103,7 +93,7 @@ async function start(seed: number) {
     tick++;
   };
   while (true) {
-    while (saved.commands[next]?.[0] === tick) apply(fresh, saved.commands[next++]);
+    while (saved.commands[next]?.[0] === tick) fresh.select(saved.commands[next++][1]);
     if (tick >= saved.ticks || fresh.is_over) break;
     step();
     if (!(await breathe())) return;
@@ -133,16 +123,13 @@ async function start(seed: number) {
   photograph();
   refreshPlan();
   showStatus();
-  state = game.state;
   checkEnd();
 }
 
-/** Draws the game in the chosen skin. */
 function show() {
   scene?.dispose();
   board = new Board(game);
-  scene = new PlanetScene(renderer, $<HTMLCanvasElement>("marks"), game, board, select, skin);
-  scene.mirror = mirror;
+  scene = new PlanetScene(renderer, $<HTMLCanvasElement>("marks"), game, board, select);
   scene.showMap(document.body.classList.contains("map"));
   map = new PlanetMap($<HTMLCanvasElement>("map"), game, board);
   previous = current = read(game);
@@ -164,59 +151,16 @@ function remember() {
 }
 addEventListener("pagehide", remember);
 
-function apply(game: Game, [, name, ...args]: Command) {
-  if (name === "steer") game.steer(args[0]);
-  else if (name === "select") game.select(args[0]);
-  else game.clear_course();
-}
-
-/** Everything the player does goes through here, so that it is saved. */
-function command(name: Command[1], ...args: number[]) {
-  if (loading) return;
-  const entry: Command = [save.ticks, name, ...args];
-  apply(game, entry);
-  save.commands.push(entry);
-  remember();
-  refreshPlan();
-}
-
 /** Leads the path on to a hexagon the quickest way, or cuts it back if that is on or beside it. */
 function select(tile: number) {
+  if (loading || end.open) return;
   const before = board.path.at(-1);
-  command("select", tile);
+  game.select(tile);
+  save.commands.push([save.ticks, tile]);
+  remember();
+  refreshPlan();
   if (tile !== before && board.path.at(-1) === before) scene?.float(board.centre(tile), "✕", HARM);
 }
-const STEERS: Record<string, number> = { ArrowLeft: 1, ArrowUp: 0, ArrowRight: -1 };
-addEventListener("keydown", (e) => {
-  if (!(e.key in STEERS) || e.repeat || end.open) return;
-  e.preventDefault();
-  command("steer", STEERS[e.key]);
-});
-$("clear").onclick = () => command("clear");
-// The skin is chosen once for all planets.
-const SKIN = "glacier:skin";
-const SKINS: Skin[] = ["wild", "detailed", "flash"];
-let skin: Skin = "wild";
-try {
-  skin = SKINS.find((name) => name === localStorage.getItem(SKIN)) ?? skin;
-} catch {
-  // Storage is blocked: use the default skin.
-}
-$("skin").onclick = () => {
-  if (loading) return;
-  skin = SKINS[(SKINS.indexOf(skin) + 1) % SKINS.length];
-  try {
-    localStorage.setItem(SKIN, skin);
-  } catch {
-    // Storage is blocked: the choice lasts until the page closes.
-  }
-  show();
-  refreshPlan();
-};
-
-// In the wild skin the controls fade away until the mouse or a key is touched.
-let touched = performance.now();
-for (const kind of ["pointermove", "pointerdown", "keydown", "wheel", "focusin"]) addEventListener(kind, () => (touched = performance.now()), { passive: true });
 
 $("recenter").onclick = () => scene?.recenter();
 
@@ -230,48 +174,41 @@ addEventListener("keydown", (e) => {
   if (e.key === "m" || (e.key === "Escape" && document.body.classList.contains("map"))) resizeMap();
 });
 
-// Space shows or hides the rear-view mirror.
-addEventListener("keydown", (e) => {
-  if (e.key !== " " || end.open || e.repeat || (e.target as Element).closest("button, input, select, summary")) return;
-  e.preventDefault();
-  mirror = !mirror;
-  if (scene) scene.mirror = mirror;
-});
-// A button clicked with the mouse must not keep the space bar to itself.
-addEventListener("click", (e) => {
-  if (e.detail) (document.activeElement as HTMLElement | null)?.blur();
-});
-
-const secondsPerHexagon = (speed: number) => (game.tile_width / speed) * game.real_seconds_per_tick;
-
 function refreshPlan() {
   plannedFrom = game.tile;
   board.readPath();
-  const count = board.path.length;
-  $("path").hidden = count < 2; // it is always bound for the next hexagon
-  setText("arrival", `⏱ ${duration(count * secondsPerHexagon(game.top_speed))}`);
 }
 
-// Below the snowflake snow spreads from the poles; above the steam water boils away.
-$("snows").style.bottom = `${heightOf(number("climate", "ICE_AGE"))}px`;
-$("boils").style.bottom = `${heightOf(number("climate", "WARM_AGE"))}px`;
+// Below the snowflake glaciers run freely; above the steam water boils away.
+$("snows").style.bottom = `${heightOf(number("climate", "THAW"))}px`;
+$("boils").style.bottom = `${heightOf(number("climate", "HOT"))}px`;
 /** Pixels up the thermometer, which starts above its bulb. */
 function heightOf(heat: number) {
   return 27 + heat * 120;
 }
+/** From ice blue through mild yellow to red. */
+function heatColor(heat: number) {
+  const [thaw, still] = [number("climate", "THAW"), number("climate", "STANDSTILL")];
+  const hue = heat < thaw ? 210 - (30 * heat) / thaw : 60 * (1 - Math.min((heat - thaw) / (still - thaw), 1));
+  return `hsl(${Math.round(hue)} 85% 58%)`;
+}
+/** The longest wait that the forecast shows, in minutes. */
+const LONGEST = Number(text("climate", "GAP").split(" ")[1]);
 
 function showStatus() {
-  const { heat, sunExpansion } = readClimate(game);
+  const { heat, swelling, wait, next } = readClimate(game);
   const thermometer = $("thermometer");
   thermometer.ariaValueNow = String(Math.round(heat * 100));
   const { style } = $("planet");
-  // From ice blue through mild yellow to red.
-  style.setProperty("--heat", `hsl(${Math.round(210 - 210 * Math.min(heat / 0.75, 1))} 85% 58%)`);
+  style.setProperty("--heat", heatColor(heat));
   $("mercury").style.height = `${heat * 100}%`;
-  if (heat !== lastHeat) setText("trend", heat > lastHeat ? "▲" : "▼");
-  lastHeat = heat;
-  style.setProperty("--sun", `${20 + 40 * sunExpansion}px`);
-  style.setProperty("--sunlight", `hsl(${Math.round(48 - 40 * sunExpansion)} 100% 60%)`);
+  // Where the heat is going, on a clock that empties until it gets there.
+  const forecast = $("forecast").style;
+  forecast.bottom = `${heightOf(next)}px`;
+  forecast.setProperty("--next", heatColor(next));
+  forecast.setProperty("--wait", `${Math.min(wait / LONGEST, 1) * 360}deg`);
+  style.setProperty("--sun", `${20 + 40 * swelling}px`);
+  style.setProperty("--sunlight", `hsl(${Math.round(48 - 40 * swelling)} 100% 60%)`);
   const now = performance.now();
   if (now - weighed.at > 1500) {
     // Losing a hundredth of itself in this time is a danger; less is just weather.
@@ -287,8 +224,8 @@ const end = $<HTMLDialogElement>("end");
 /** Only the end of the glacier stops the game. */
 function checkEnd() {
   if (!game.is_over || end.open) return;
-  // The sun swallowed the planet, a stronger glacier the player, or it melted.
-  setText("fate", !game.is_lost ? "☀️" : game.absorbed_by ? "▲" : "🔥");
+  // It melted, or the sun swallowed the planet.
+  setText("fate", game.is_lost ? "💧" : "☀️");
   end.showModal();
 }
 end.addEventListener("cancel", (e) => e.preventDefault()); // the only way on is a new planet
@@ -297,26 +234,6 @@ $("again").onclick = () => {
   remove(Number(query.get("seed")));
   start(randomSeed());
 };
-
-const AGES: Record<string, string> = { "Ice age": COLD, "Hot age": "#ff8a2b", "Expanding sun": HARM };
-/** Ages come and go while everyone plays on, so they only tint the screen for a moment. */
-function showAge() {
-  if (game.state === state) return;
-  // Once it is cool enough for water, the edges turn blue.
-  const color = state === "Hot age" ? "#2f9be0" : AGES[game.state];
-  state = game.state;
-  if (color) glow(color);
-}
-
-/** Shows what has happened to the player, who is number 0, among glaciers. */
-function showEvents(events: Float32Array) {
-  for (let i = 0; i < events.length; i += 4) {
-    const [what, a, b, mass] = events.subarray(i, i + 4);
-    if (what > 1 || (a !== 0 && b !== 0)) continue;
-    glow(a === 0 ? GAIN : HARM);
-    if (what === 1) scene!.float(current.pos, `${a === 0 ? "+" : "−"}${mass.toFixed(1)}`, a === 0 ? GAIN : HARM);
-  }
-}
 
 const asked = query.get("seed");
 let last = Date.now();
@@ -331,21 +248,19 @@ function frame(now: number) {
   const seconds = Math.max(Date.now() - last, 0) / 1000;
   last = Date.now();
   if (!game.is_over) unspent += seconds * warp();
-  let absorbed: number[] = [];
   let ticked = false;
-  let [melted, grew] = [false, false];
+  let [melted, grew, gained] = [false, false, 0];
   while (unspent >= game.real_seconds_per_tick && !game.is_over) {
     unspent -= game.real_seconds_per_tick;
     save.ticks++;
     ticked = true;
     previous = current;
-    const widths = game.widths;
-    absorbed.push(...game.tick());
+    const { widths, mass } = game;
+    game.tick();
     current = read(game);
-    showEvents(game.events());
-    showAge();
     const [x, y, z, radius] = game.impact();
     if (radius) scene!.strike(new Vector3(x, y, z), radius);
+    if (game.mass - mass > FLOAT_FROM) gained += game.mass - mass;
     if (game.widths < widths) melted = true;
     if (game.widths > widths) grew = true;
   }
@@ -354,17 +269,14 @@ function frame(now: number) {
       remembered = now;
       remember();
     }
-    for (let i = 0; i < absorbed.length; i += 2) {
-      const [kind, power] = [absorbed[i], absorbed[i + 1]];
-      scene!.float(current.pos, `+${prize_mass(kind, power).toFixed(1)}`, PRIZES[kind].color);
-    }
+    if (gained) scene!.float(current.pos, `+${gained.toFixed(0)}`, GAIN);
     if (game.is_over) checkEnd();
     else if (melted || grew) {
       glow(melted ? HARM : COLD);
       stir(!melted);
     }
     board.tick();
-    if (absorbed.length || game.tile !== plannedFrom) refreshPlan();
+    if (game.tile !== plannedFrom) refreshPlan();
   }
 
   // Glacier ticks are seconds apart; blend between them so motion is smooth.
@@ -372,19 +284,12 @@ function frame(now: number) {
   const pos = previous.pos.clone().lerp(current.pos, blend).normalize();
   const heading = previous.heading.clone().lerp(current.heading, blend).normalize();
   board.readSome();
-  scene!.rivals = current.rivals.map((rival): Rival => {
-    const before = previous.rivals.find(({ id }) => id === rival.id) ?? rival;
-    return { ...rival, pos: before.pos.clone().lerp(rival.pos, blend).normalize(), heading: before.heading.clone().lerp(rival.heading, blend).normalize() };
-  });
-  const idle = skin === "wild" && (now - touched) / 1000 > IDLE && !end.open && !document.body.classList.contains("map");
-  document.body.classList.toggle("idle", idle);
-  scene!.guide += (Number(!idle) - scene!.guide) * (1 - Math.exp(-4 * seconds));
   scene!.render(pos, heading, seconds);
 
   $("recenter").hidden = !scene!.adrift;
   if (now - mapDrawn > 100) {
     mapDrawn = now;
-    map.draw(pos, heading, scene!.at, scene!.rivals, game.mass);
+    map.draw(pos, heading, scene!.at);
     showStatus();
   }
 }

@@ -21,19 +21,13 @@
 
   <div id="planet">
     <span id="sun" aria-hidden="true"></span>
-    <div id="thermometer" role="meter" aria-label="Heat of the planet" aria-valuemin="0" aria-valuemax="100"><i><b id="mercury"></b></i><span id="snows">❄️</span><span id="boils">♨️</span></div>
-    <span id="trend"></span>
+    <div id="thermometer" role="meter" aria-label="Heat of the planet" aria-valuemin="0" aria-valuemax="100"><i><b id="mercury"></b></i><span id="snows">❄️</span><span id="boils">♨️</span><span id="forecast"></span></div>
   </div>
 
-  <div id="path">
-    <span id="arrival"></span>
-    <button id="clear" class="round" type="button" aria-label="Clear the path">✕</button>
-  </div>
   <button id="close-map" class="round" type="button" aria-label="Close the map">✕</button>
 
   <div id="options">
     <button id="fast" class="round" type="button" aria-label="Extra fast, for developers" aria-pressed="false" hidden>⏩</button>
-    <button id="skin" class="round" type="button" aria-label="Change the look">🎨</button>
   </div>
 
   <progress id="loading" max="1" value="0" aria-label="Catching up with your planet"></progress>

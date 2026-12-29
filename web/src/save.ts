@@ -1,5 +1,5 @@
-/** [tick it was given at, what, its numbers] */
-export type Command = [number, "steer" | "select" | "clear", ...number[]];
+/** [tick it was given at, hexagon picked] */
+export type Command = [number, number];
 
 export interface Save {
   ticks: number;
@@ -9,8 +9,8 @@ export interface Save {
 }
 
 // Raise the number whenever a change to the rules would replay old commands differently.
-const LAST = "glacier12:last";
-const key = (seed: number) => `glacier12:${seed}`;
+const LAST = "glacier2-3:last";
+const key = (seed: number) => `glacier2-3:${seed}`;
 
 export function load(seed: number): Save | undefined {
   try {

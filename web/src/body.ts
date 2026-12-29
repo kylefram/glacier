@@ -1,18 +1,15 @@
 import * as THREE from "three";
-import type { Skin } from "./look";
 import { bend } from "./bend";
-import { bodyMaterial, flashMaterial } from "./materials";
+import { bodyMaterial } from "./materials";
 import { number } from "./params";
 
 const HEAD_RINGS = 10;
 /** The most points of a trail to draw. */
 export const RINGS = number("view", "RINGS");
 const MAX_RINGS = RINGS + HEAD_RINGS + 2;
-/** Where each point sits across the body. The outer two on each side are the flash skin's outline. */
-const ACROSS = [-1, -0.86, -0.84, -0.7, -0.5, -0.25, 0, 0.25, 0.5, 0.7, 0.84, 0.86, 1];
+/** Where each point sits across the body, whose sides are sheer walls. */
+const ACROSS = [-1, -0.97, -0.95, -0.7, -0.5, -0.25, 0, 0.25, 0.5, 0.7, 0.95, 0.97, 1];
 const WIDE = ACROSS.length;
-/** The same for the lit skins, whose sides are sheer walls. */
-const SLAB = ACROSS.map((x) => (Math.abs(x) === 0.86 ? Math.sign(x) * 0.97 : Math.abs(x) === 0.84 ? Math.sign(x) * 0.95 : x));
 const BLOCKS = number("view", "BLOCKS");
 const BLOCK_TALL = number("view", "BLOCK_TALL");
 const WHITE = new THREE.Color("#f4fbff");
@@ -45,23 +42,18 @@ function block(): THREE.BufferGeometry {
 export class Body {
   readonly mesh: THREE.Mesh;
   /** Blocks of ice: columns that make up its walls, and broken ones packed on top. */
-  private blocks: THREE.InstancedMesh | undefined;
+  private blocks: THREE.InstancedMesh;
   /** Which way the head points: along its middle, from shoulder to tip. */
   readonly axis = new THREE.Vector3();
-  /** Where the tip was drawn, and half the width there. */
-  readonly tip = new THREE.Vector3();
-  size = 0;
   private geometry = new THREE.BufferGeometry();
   private position = new THREE.BufferAttribute(new Float32Array(MAX_RINGS * WIDE * 3), 3);
   private normal = new THREE.BufferAttribute(new Float32Array(MAX_RINGS * WIDE * 3), 3);
-  private color = new THREE.BufferAttribute(new Float32Array(MAX_RINGS * WIDE * 3), 3);
-  private along = new THREE.BufferAttribute(new Float32Array(MAX_RINGS * WIDE * 3), 3);
+  private along = new THREE.BufferAttribute(new Float32Array(MAX_RINGS * WIDE * 2), 2);
 
   /** `surface` gives the drawn height of the ground under each direction. */
-  constructor(private skin: Skin, private tileWidth: number, private surface: (dirs: Float32Array) => Float32Array) {
+  constructor(private tileWidth: number, private surface: (dirs: Float32Array) => Float32Array) {
     this.geometry.setAttribute("position", this.position);
     this.geometry.setAttribute("normal", this.normal);
-    this.geometry.setAttribute("color", this.color);
     this.geometry.setAttribute("along", this.along);
     const index: number[] = [];
     for (let ring = 1; ring < MAX_RINGS; ring++) {
@@ -71,13 +63,11 @@ export class Body {
       }
     }
     this.geometry.setIndex(index);
-    this.mesh = new THREE.Mesh(this.geometry, skin === "flash" ? flashMaterial() : bodyMaterial(skin === "wild"));
-    if (skin !== "flash") {
-      const ice = new THREE.MeshStandardMaterial({ roughness: 0.55, flatShading: true, vertexColors: true, emissive: "#0a3a66", emissiveIntensity: 0.25 });
-      this.blocks = new THREE.InstancedMesh(block(), bend(ice, { name: "blocks" }), BLOCKS);
-      this.blocks.setColorAt(0, WHITE); // makes room for the colours
-      this.mesh.add(this.blocks);
-    }
+    this.mesh = new THREE.Mesh(this.geometry, bodyMaterial());
+    const ice = new THREE.MeshStandardMaterial({ roughness: 0.55, flatShading: true, vertexColors: true, emissive: "#0a3a66", emissiveIntensity: 0.25 });
+    this.blocks = new THREE.InstancedMesh(block(), bend(ice, { name: "blocks" }), BLOCKS);
+    this.blocks.setColorAt(0, WHITE); // makes room for the colours
+    this.mesh.add(this.blocks);
   }
 
   /**
@@ -85,8 +75,6 @@ export class Body {
    * which stays the same for each point. `view` is the point in view.
    */
   update(pos: THREE.Vector3, heading: THREE.Vector3, size: number, widths: number, trail: Float32Array, view: THREE.Vector3) {
-    this.tip.copy(pos);
-    this.size = size;
     // The line the body follows, and how far behind the head each point is.
     const line = [pos.clone()];
     const reached = [0];
@@ -119,8 +107,6 @@ export class Body {
     for (const behind of reached) if (behind > head && behind < whole) rings.push(behind);
     rings.push(whole);
 
-    const lit = this.skin !== "flash";
-    const across = lit ? SLAB : ACROSS;
     const dirs = new Float32Array(rings.length * WIDE * 3);
     const sides: THREE.Vector3[] = [];
     const halves: number[] = [];
@@ -142,46 +128,38 @@ export class Body {
       const half = size * Math.min(behind / head, 1) * (left < taper ? Math.sqrt(left / taper) : 1);
       sides.push(side);
       halves.push(half);
-      across.forEach((x, k) => p.copy(centre).addScaledVector(side, x * half * (!lit && Math.abs(x) === 1 ? 1 + 0.3 * chance(Math.floor(((front - behind) / this.tileWidth) * 2.5) + k) : 1)).normalize().toArray(dirs, (ring * WIDE + k) * 3));
+      ACROSS.forEach((x, k) => p.copy(centre).addScaledVector(side, x * half).normalize().toArray(dirs, (ring * WIDE + k) * 3));
     });
 
     const ground = this.surface(dirs);
-    if (lit) {
-      // Ice lies level: sharp rock pokes through it rather than lifting it into spikes.
-      rings.forEach((_, ring) => {
-        const here = ground.subarray(ring * WIDE, (ring + 1) * WIDE);
-        const most = here.reduce((sum, height) => sum + height, 0) / WIDE + 0.3 * this.tileWidth;
-        here.forEach((height, k) => (here[k] = Math.min(height, most)));
-      });
-    }
-    const wild = this.skin === "wild";
-    const thick = lit ? this.tileWidth * (0.3 + 0.1 * widths) * (wild ? 1.7 : 1) : 0;
-    const fill = new THREE.Color("#e6f8ff");
-    const outline = new THREE.Color("#4f9fc4");
+    // Ice lies level: sharp rock pokes through it rather than lifting it into spikes.
+    rings.forEach((_, ring) => {
+      const here = ground.subarray(ring * WIDE, (ring + 1) * WIDE);
+      const most = here.reduce((sum, height) => sum + height, 0) / WIDE + 0.3 * this.tileWidth;
+      here.forEach((height, k) => (here[k] = Math.min(height, most)));
+    });
+    const thick = this.tileWidth * (0.5 + 0.17 * Math.min(widths, 12));
     const n = new THREE.Vector3();
     rings.forEach((behind, ring) => {
       const tall = thick * Math.min(halves[ring] / size + 0.1, 1);
-      across.forEach((x, k) => {
+      ACROSS.forEach((x, k) => {
         const i = ring * WIDE + k;
         // Flat on top and sheer at the sides, a little uneven, and that travels with the ice.
         const dome = Math.abs(x) === 1 ? 0 : 0.85 + 0.15 * chance(Math.floor(((front - behind) / this.tileWidth) * 1.6) * 31 + Math.floor(k / 2));
         p.fromArray(dirs, i * 3);
         n.copy(p).multiplyScalar(halves[ring] + tall * 0.3).addScaledVector(sides[ring], (x * tall) / Math.max(dome, 0.25)).normalize();
         n.toArray(this.normal.array, i * 3);
-        p.multiplyScalar(1 + ground[i] + tall * dome + this.tileWidth * (lit ? -0.02 : 0.02 + 0.05 / (1 + behind / this.tileWidth))).toArray(this.position.array, i * 3);
-        this.along.setXYZ(i, (front - behind) / this.tileWidth, (x * halves[ring]) / this.tileWidth, Math.abs(x));
-        const { r, g, b } = k < 2 || k > WIDE - 3 ? outline : fill;
-        this.color.setXYZ(i, r, g, b);
+        p.multiplyScalar(1 + ground[i] + tall * dome - 0.02 * this.tileWidth).toArray(this.position.array, i * 3);
+        this.along.setXY(i, (front - behind) / this.tileWidth, (x * halves[ring]) / this.tileWidth);
       });
     });
     this.placeBlocks(rings, dirs, sides, halves, ground, thick, size, front, view);
     this.geometry.setDrawRange(0, (rings.length - 1) * (WIDE - 1) * 6);
-    for (const attribute of [this.position, this.normal, this.color, this.along]) attribute.needsUpdate = true;
+    for (const attribute of [this.position, this.normal, this.along]) attribute.needsUpdate = true;
   }
 
   /** Each block keeps its place in the ice. Further from view there are fewer, wider ones. */
   private placeBlocks(rings: number[], dirs: Float32Array, sides: THREE.Vector3[], halves: number[], ground: Float32Array, thick: number, size: number, front: number, view: THREE.Vector3) {
-    if (!this.blocks) return;
     this.blocks.count = 0;
     const gap = this.tileWidth * 0.3 + size * 0.16;
     const between = gap * 0.8;

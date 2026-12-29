@@ -1,15 +1,10 @@
 //! The whole boundary between Rust and the browser. Vectors cross as flat [x, y, z, ...] lists.
 // shortcut: lists are copied, share memory instead if copying ever shows up in a profile
 
+use crate::Game;
 use crate::glacier::Glacier;
 use crate::params::{glacier::TRAIL_SPACING, view::CLOSE};
-use crate::{
-    Event, Game,
-    glacier::Steer,
-    life::Prize,
-    planet::Cover,
-    tiles::{TILE_WIDTH, TILES_PER_SIDE, Tiles},
-};
+use crate::tiles::{TILE_WIDTH, TILES_PER_SIDE, Tiles};
 use glam::{Mat3, Vec3};
 use wasm_bindgen::prelude::*;
 
@@ -19,12 +14,6 @@ fn flat(vectors: impl IntoIterator<Item = Vec3>) -> Vec<f32> {
 
 fn vectors(flat: &[f32]) -> impl Iterator<Item = Vec3> {
     flat.as_chunks::<3>().0.iter().map(|v| Vec3::from_array(*v))
-}
-
-/// The mass that a kind of prize adds. `power` is 1 for life, and grows with the impact for rocks.
-#[wasm_bindgen]
-pub fn prize_mass(prize: usize, power: f32) -> f32 {
-    Prize::ALL[prize].effect(power).mass
 }
 
 /// The text of params.csv, which the display takes its own numbers from.
@@ -117,29 +106,13 @@ impl WebGame {
 
     // ---- Commands. Replaying them at the same ticks gives exactly the same game.
 
-    /// 1 left, 0 straight, -1 right.
-    pub fn steer(&mut self, steer: i32) {
-        self.0.steer(match steer.signum() {
-            1 => Steer::Left,
-            -1 => Steer::Right,
-            _ => Steer::Straight,
-        });
-    }
-
     /// Leads the course on to a hexagon, or cuts it back to one on it or close beside it.
     pub fn select(&mut self, tile: usize) {
         self.0.select(tile);
     }
 
-    pub fn clear_course(&mut self) {
-        self.0.travellers[0].course.clear();
-    }
-
-    /// Returns everything won as [prize, power, ...].
-    pub fn tick(&mut self) -> Vec<f32> {
-        let won = self.0.tick().into_iter();
-        won.flat_map(|(prize, power)| [prize as u8 as f32, power])
-            .collect()
+    pub fn tick(&mut self) {
+        self.0.tick();
     }
 
     // ---- Hexagons, each known by its number
@@ -153,20 +126,21 @@ impl WebGame {
     /// The hexagon the glacier is crossing.
     #[wasm_bindgen(getter)]
     pub fn tile(&self) -> usize {
-        self.0.me().glacier.tile
+        self.0.glacier.tile
     }
 
-    /// [cover, altitude level] of each hexagon asked for. Covers are numbered as in `Cover`, then
-    /// come forest, farm, town, district and highway.
+    /// [cover, altitude level] of each hexagon asked for. Covers are numbered as in `Cover`, and 128 is
+    /// added to the level of life under snow.
     pub fn covers(&self, tiles: &[u32]) -> Vec<u8> {
-        let planet = &self.0.planet;
+        let (planet, climate) = (&self.0.planet, &self.0.climate);
         let cover = |&tile: &u32| {
             let tile = tile as usize;
-            let cover = match self.0.life.cover(tile) {
-                Some(life) => Cover::Pumice as u8 + 1 + life,
-                None => planet.cover(&self.0.climate, tile) as u8,
-            };
-            [cover, planet.level(tile) as u8]
+            let own = planet.cover(climate, tile);
+            // Life waits under the snow of a cold spell, but shows through it.
+            let life = self.0.life.cover(tile);
+            let frosted = life.is_some() && planet.is_cold(climate, tile);
+            let level = (planet.heights[tile] as u8).min(127);
+            [life.unwrap_or(own) as u8, level + 128 * frosted as u8]
         };
         tiles.iter().flat_map(cover).collect()
     }
@@ -185,7 +159,7 @@ impl WebGame {
 
     /// The hexagons a tick may have changed: those around the head.
     pub fn changed(&self) -> Vec<u32> {
-        let glacier = &self.0.me().glacier;
+        let glacier = &self.0.glacier;
         let reach = glacier.size() + 2.0 * TILE_WIDTH;
         let near = self.0.planet.tiles.within(glacier.shoulder(), reach);
         near.into_iter().map(|t| t as u32).collect()
@@ -217,32 +191,32 @@ impl WebGame {
 
     /// Every hexagon the glacier is set to cross, starting with the next one.
     pub fn path(&self) -> Vec<usize> {
-        let next = self.0.me().glacier.next_tile(self.0.planet.tiles);
+        let next = self.0.glacier.next_tile(self.0.planet.tiles);
         std::iter::once(next)
-            .chain(self.0.me().course.iter().copied())
+            .chain(self.0.course.iter().copied())
             .collect()
     }
 
-    // ---- Rocks, life and climate
+    // ---- Cities and climate
 
-    /// Rocks and patches of life within `radius` of a direction, or sensed by the glacier, as
-    /// [prize, size, signal, x, y, z, ...]. A patch's size is how many hexagons are left of it, and a
-    /// rock's is its power. The glacier senses those with signal above 0.
-    pub fn prizes(&self, x: f32, y: f32, z: f32, radius: f32) -> Vec<f32> {
+    /// Where the cities within `radius` of a direction stand.
+    pub fn cities(&self, x: f32, y: f32, z: f32, radius: f32) -> Vec<f32> {
         let around = Vec3::new(x, y, z);
-        let all = self
-            .0
-            .life
-            .sightings(&self.0.planet, self.0.me().glacier.pos);
-        all.filter(|s| s.signal > 0.0 || s.at.distance(around) < radius)
-            .flat_map(|s| {
-                let Vec3 { x, y, z } = s.at;
-                [s.prize as u8 as f32, s.size, s.signal.max(0.0), x, y, z]
-            })
-            .collect()
+        let at = self.0.life.cities().map(|t| self.0.planet.tiles.centres[t]);
+        flat(at.filter(|c| c.distance(around) < radius))
     }
 
-    /// Where an asteroid struck in the last tick, as [x, y, z, hexagons to the rim], or nothing.
+    /// The rocks that meteors left, as [x, y, z, radius of the crater, ...].
+    pub fn meteorites(&self) -> Vec<f32> {
+        let planet = &self.0.planet;
+        let rock = |&(tile, radius): &(u32, f32)| {
+            let at = planet.tiles.centres[tile as usize];
+            [at.x, at.y, at.z, radius]
+        };
+        planet.meteorites.iter().flat_map(rock).collect()
+    }
+
+    /// Where a meteor struck in the last tick, as [x, y, z, hexagons to the rim], or nothing.
     pub fn impact(&self) -> Vec<f32> {
         let impact = self.0.impact.iter();
         impact
@@ -250,135 +224,60 @@ impl WebGame {
             .collect()
     }
 
-    /// A name for how hot the planet is.
-    #[wasm_bindgen(getter)]
-    pub fn state(&self) -> String {
-        self.0.climate.state().to_string()
-    }
-
-    /// [heat, sun expansion], each 0 to 1.
+    /// [heat, how far the sun has swollen, minutes to the next turning point, heat there].
     pub fn climate(&self) -> Vec<f32> {
-        let c = &self.0.climate;
-        vec![c.heat, c.sun_expansion]
+        let (wait, heat) = self.0.sun.forecast(self.0.minute());
+        vec![self.0.climate.heat, self.0.climate.swelling, wait, heat]
     }
 
-    /// Magma has melted the last of the glacier, or a rival has absorbed it.
+    /// The glacier has melted away, rather than gone with its planet.
     #[wasm_bindgen(getter)]
     pub fn is_lost(&self) -> bool {
-        !self.0.me().alive
+        self.0.glacier.has_melted()
     }
 
-    /// The number of the rival that absorbed the player, or 0.
-    #[wasm_bindgen(getter)]
-    pub fn absorbed_by(&self) -> usize {
-        self.0.absorbed_by
-    }
-
-    // ---- The rivals, numbered from 1
-
-    /// Those still there, as [number, x, y, z, heading x, y, z, size, length, widths, mass, ...].
-    pub fn rivals(&self) -> Vec<f32> {
-        let rivals = self.0.present().filter(|(i, _)| *i > 0);
-        rivals
-            .flat_map(|(i, t)| {
-                let g = &t.glacier;
-                let (p, h) = (g.pos, g.heading);
-                let widths = g.widths() as f32;
-                [
-                    i as f32,
-                    p.x,
-                    p.y,
-                    p.z,
-                    h.x,
-                    h.y,
-                    h.z,
-                    g.size(),
-                    g.length(),
-                    widths,
-                    g.mass,
-                ]
-            })
-            .collect()
-    }
-
-    pub fn rival_trail(&self, rival: usize, x: f32, y: f32, z: f32, most: usize) -> Vec<f32> {
-        body(&self.0.travellers[rival].glacier, Vec3::new(x, y, z), most)
-    }
-
-    /// What happened between glaciers in the last tick, as [what, first, second, mass, ...]. 0: the
-    /// first absorbed the second. 1: it cut this much off the second's tail. 2: it melted. The
-    /// player is number 0.
-    pub fn events(&self) -> Vec<f32> {
-        let events = self.0.events.iter().map(|event| match *event {
-            Event::Absorbed(a, b) => [0.0, a as f32, b as f32, 0.0],
-            Event::TookTail(a, b, mass) => [1.0, a as f32, b as f32, mass],
-            Event::Melted(a) => [2.0, a as f32, 0.0, 0.0],
-        });
-        events.flatten().collect()
-    }
-
-    /// The glacier is gone, by magma or with its planet.
     #[wasm_bindgen(getter)]
     pub fn is_over(&self) -> bool {
         self.0.is_over()
     }
 
-    /// Both ends of every stretch of wall around castles' farmland within `radius` of a direction.
-    pub fn walls(&self, x: f32, y: f32, z: f32, radius: f32) -> Vec<f32> {
-        let walls = self
-            .0
-            .life
-            .walls(&self.0.planet, Vec3::new(x, y, z), radius);
-        flat(walls)
-    }
-
     // ---- The glacier
 
     pub fn position(&self) -> Vec<f32> {
-        self.0.me().glacier.pos.to_array().to_vec()
+        self.0.glacier.pos.to_array().to_vec()
     }
 
     pub fn heading(&self) -> Vec<f32> {
-        self.0.me().glacier.heading.to_array().to_vec()
+        self.0.glacier.heading.to_array().to_vec()
     }
 
     /// Points along the body from the head back, as [x, y, z, how far along, ...], at most `most`.
     /// They stand close together near the point in view and further apart elsewhere.
     pub fn trail(&self, x: f32, y: f32, z: f32, most: usize) -> Vec<f32> {
-        body(&self.0.me().glacier, Vec3::new(x, y, z), most)
+        body(&self.0.glacier, Vec3::new(x, y, z), most)
     }
 
     /// How many hexagons wide the glacier is.
     #[wasm_bindgen(getter)]
     pub fn widths(&self) -> usize {
-        self.0.me().glacier.widths()
+        self.0.glacier.widths()
     }
 
     /// How far it is toward the next width, from 0 to 1.
     #[wasm_bindgen(getter)]
     pub fn growth(&self) -> f32 {
-        self.0.me().glacier.growth()
+        self.0.glacier.growth()
     }
 
     /// Size and strength in one.
     #[wasm_bindgen(getter)]
     pub fn mass(&self) -> f32 {
-        self.0.me().glacier.mass
+        self.0.glacier.mass
     }
 
     #[wasm_bindgen(getter)]
     pub fn size(&self) -> f32 {
-        self.0.me().glacier.size()
-    }
-
-    #[wasm_bindgen(getter)]
-    pub fn top_speed(&self) -> f32 {
-        self.0.me().glacier.cruise() * crate::DT
-    }
-
-    #[wasm_bindgen(getter)]
-    pub fn length(&self) -> f32 {
-        self.0.me().glacier.length()
+        self.0.glacier.size()
     }
 
     #[wasm_bindgen(getter)]

@@ -1,15 +1,11 @@
 import * as THREE from "three";
 import { bend } from "./bend";
-import { cover, COVERS, DETAILED, FLASH, LEVEL_HEIGHT, LEVELS, PATH, WILD } from "./look";
-import { number, text } from "./params";
-
-const PATH_LIGHT = PATH.clone().convertSRGBToLinear();
-
-
+import { cover, COVERS, FROST, FROSTED, HIGH, LEVEL_HEIGHT, LEVELS, linear as light, LOW, PATH } from "./look";
+import { number } from "./params";
 export const RELIEF = number("view", "RELIEF");
 
 const rgb = ({ r, g, b }: THREE.Color) => `vec3(${r.toFixed(4)}, ${g.toFixed(4)}, ${b.toFixed(4)})`;
-const linear = (hex: string) => rgb(new THREE.Color(hex).convertSRGBToLinear());
+const linear = (hex: string) => rgb(light(new THREE.Color(hex)));
 
 const NOISE = /* glsl */ `
 float hash(vec3 p) {
@@ -47,8 +43,6 @@ export const landUniforms = {
   /** How far out the view is; fine detail fades as it grows. */
   viewScale: { value: 1 },
   tileWidth: { value: 1 },
-  /** How plainly the wild skin shows paths: 0 while the player only watches. */
-  guide: { value: 1 },
   /** 1 on the map, which shows level lines instead of hexagons. */
   contours: { value: 0 },
   /** One pixel per hexagon, as in Board.data. */
@@ -133,10 +127,10 @@ varying vec3 vDir;
 uniform vec3 lows[${COVERS.length}], highs[${COVERS.length}];
 ${LOCATE}
 vec4 here;
-float ledge; // levels between this hexagon and the one across the nearest line
 vec3 coverColor(vec4 tile) {
   int kind = int(tile.r + 0.5);
-  return mix(lows[kind], highs[kind], tile.g / ${(LEVELS - 1).toFixed(1)});
+  vec3 c = mix(lows[kind], highs[kind], min(mod(tile.g, ${FROSTED.toFixed(1)}) / ${LEVELS.toFixed(1)}, 1.0));
+  return tile.g < ${FROSTED.toFixed(1)} ? c : mix(c, highs[${cover("snow")}], ${FROST.toFixed(2)});
 }
 uniform float contours;
 /** How strongly a map's level line shows here: one between each two levels, every fifth heavier. */
@@ -157,161 +151,20 @@ float findHexagon(vec3 dir) {
   here = near[own];
   float next = -1.0;
   for (int k = 0; k < 3; k++) {
-    if (k != own && share[k] > next) { next = share[k]; ledge = abs(near[k].g - here.g); }
+    if (k != own) next = max(next, share[k]);
   }
   float rim = 1.0 - (most - next);
   float pixel = length(fwidth(dir)) / tileWidth * 1.6;
   return smoothstep(0.92 - pixel, 0.92 + pixel, rim) * (1.0 - smoothstep(0.12, 0.35, pixel));
 }`;
 
-/** The wild skin's dunes, crags and strata. `p` is in hexagon widths. */
-const TERRAIN = /* glsl */ `
-/** How far the land here is of each kind, from the three hexagons around it. */
-float share_of(int a, int b) {
-  float sum = 0.0;
-  for (int k = 0; k < 3; k++) {
-    int kind = int(near[k].r + 0.5);
-    if (kind == a || kind == b) sum += share[k];
-  }
-  return sum;
-}
-float desert(vec3 dir) {
-  float level = dot(share, vec3(near[0].g, near[1].g, near[2].g));
-  return smoothstep(0.35, 0.9, share_of(${cover('rock')}, -1)) * (1.0 - smoothstep(6.0, 9.5, level)) * (1.0 - smoothstep(0.42, 0.66, abs(dir.y)));
-}
-/** Long crescents that lean away from the wind: a slow rise, then a steep slip face. */
-float dune(vec3 p) {
-  float bend_ = noise(p * 0.07) * 5.0 + noise(p * 0.21 + 7.0) * 1.3;
-  float along = fract(dot(p, vec3(0.62, 0.35, 0.7)) / ${number('view','DUNE_LENGTH').toFixed(2)} + bend_);
-  float crest = along < 0.78 ? smoothstep(0.0, 0.78, along) : 1.0 - smoothstep(0.78, 1.0, along);
-  return crest * (0.35 + 0.65 * noise(p * 0.13 + 3.0));
-}
-/** Ridged and jagged: broken rock. */
-float crag(vec3 p) {
-  float a = 1.0 - abs(noise(p * 0.9) * 2.0 - 1.0), b = 1.0 - abs(noise(p * 2.1 + 5.0) * 2.0 - 1.0);
-  return a * a * a * 0.65 + b * b * a * 0.35;
-}
-`;
-
-const colors = ({ low, high }: typeof FLASH) => ({ lows: { value: low }, highs: { value: high } });
-
-/** The flash skin's land: one flat colour per hexagon. */
-export function flashLandMaterial(): THREE.Material {
-  return bend(new THREE.MeshBasicMaterial(), {
-    name: "flash land",
-    uniforms: { ...landUniforms, ...colors(FLASH) },
-    vertex: {
-      common: `#include <common>\n${LAND_VERTEX}`,
-      begin_vertex: "vDir = wrap(position);\nvec3 transformed = vDir;",
-    },
-    fragment: {
-      common: `#include <common>\n${LAND_FRAGMENT}`,
-      color_fragment: `float line = findHexagon(normalize(vDir));
-        diffuseColor.rgb = mix(coverColor(here), ${rgb(PATH)}, here.b) * (1.0 - (0.14 + 0.3 * min(ledge, 2.0) * (1.0 - contours)) * line) * (1.0 - levelLine());`,
-    },
-  });
-}
-
-/** Flat colours for the flash skin's other shapes. */
-export const flashMaterial = () => bend(new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }), { name: "flash" });
-
-
-const DETAILED_COLOR = /* glsl */ `
-        c *= (1.0 - (0.2 + 0.28 * min(ledge, 2.0)) * line * (1.0 - 0.7 * contours)) * (1.0 - levelLine());
-        diffuseColor.rgb = mix(max(c, 0.0), ${rgb(PATH_LIGHT)}, here.b * 0.8);`;
-
-const [SAND_LOW, SAND_HIGH] = text("view", "SAND").split(" ").map(linear);
-const [DUNE, CRAG] = ["DUNE_HEIGHT", "CRAG_HEIGHT"].map((name) => number("view", name).toFixed(3));
-
-/** Height of one step of a canyon wall. */
-const STEP = `(${LEVEL_HEIGHT} * ${number("view", "CANYON_STEP").toFixed(3)})`;
-
-/** Smooths the land, then lays dunes on it and breaks it into crags where ice or fire has been. */
-const WILD_HEIGHT = /* glsl */ `
-        float broken = share_of(${cover("bedrock")}, ${cover("obsidian")}) + share_of(${cover("pumice")}, -1);
-        float soft = share_of(${cover("rock")}, ${cover("grass")}) + share_of(${cover("snow")}, -1);
-        height = mix(height, (e + w + n + s) * 0.2 + height * 0.2, clamp(soft, 0.0, 1.0));
-        vec3 q = vDir / tileWidth;
-        float detail = 1.0 - smoothstep(0.5, 1.5, spacing / tileWidth);
-        // Canyon walls stand in steps: a cliff, then a shelf.
-        float canyon = share_of(${cover("bedrock")}, -1) * detail;
-        float beds = height / ${STEP} + noise(q * 0.5) * 0.7;
-        height += canyon * ${STEP} * (smoothstep(0.55, 0.85, fract(beds)) - fract(beds));
-        height += detail * tileWidth * (${DUNE} * dune(q) * desert(vDir) + ${CRAG} * crag(q) * (broken - 0.55 * canyon));`;
-
-const WILD_COLOR = /* glsl */ `
-        float grains = noise(p * 40.0) * close;
-        float height = blendedHeight() / ${LEVEL_HEIGHT};
-        // Beds of stone, laid level, show on every steep face.
-        float bed = noise(vec3(height * 5.0 + noise(p * 0.6) * 1.5, 0.0, 1.0));
-        float face = smoothstep(0.06, 0.3, steep) * (1.0 - wet);
-        c = mix(c, mix(${linear("#4a3c33")}, ${linear("#a08a72")}, bed), face * 0.6 * share_of(${cover("rock")}, ${cover("grass")}));
-
-        float sand = desert(dir);
-        float sweep = 0.0, ripple = 0.0;
-        if (sand > 0.0) {
-        sweep = dune(p);
-        ripple = sin(dot(p, vec3(0.62, 0.35, 0.7)) * 26.0 + noise(p * 2.0) * 7.0) * close;
-        c = mix(c, mix(${SAND_LOW}, ${SAND_HIGH}, sweep * 0.8 + 0.2 * noise(p * 0.3)) * (0.96 + 0.05 * ripple + 0.06 * (grains - 0.5 * close)), sand);
-        bump = mix(bump, sweep * 0.4 * close + ripple * 0.006, sand);
-        }
-
-        // Scoured bedrock: beds of red, ochre and cream stone, each a step of the canyon.
-        scar = share_of(${cover("bedrock")}, -1);
-        float glassy = share_of(${cover("obsidian")}, ${cover("peak")});
-        float dull = share_of(${cover("pumice")}, -1);
-        float black = glassy + dull;
-        float blade = scar + black > 0.0 ? crag(p) : 0.0;
-        if (scar > 0.0) {
-        float layer = height * 2.2 + noise(p * 0.5) * 1.1 + noise(p * 2.3) * 0.25;
-        float kind_ = hash(vec3(floor(layer), 3.0, 7.0));
-        vec3 stone = mix(${linear("#7d2f1c")}, ${linear("#c9683c")}, smoothstep(0.0, 0.55, kind_));
-        stone = mix(stone, ${linear("#ecca98")}, smoothstep(0.6, 0.95, kind_));
-        stone *= 0.55 + 0.45 * smoothstep(0.0, 0.18, fract(layer)) + 0.3 * (blade - 0.4) + 0.25 * fine;
-        c = mix(c, stone, scar);
-        bump += scar * close * blade * 0.25;
-        }
-
-        // Hardened magma: black glass where it met water, and dull, pitted pumice elsewhere.
-        if (black > 0.0) {
-        float pumice = dull / black;
-        float pits = noise(p * 16.0) * noise(p * 27.0);
-        vec3 glass = ${linear("#08080b")} * (1.0 + 2.0 * blade);
-        c = mix(c, mix(glass, ${linear("#5b5450")} * (0.5 + 1.2 * pits), pumice), black);
-        bump += black * close * mix(abs(noise(p * 2.6) - 0.5) * 0.3, pits * 0.03, pumice);
-        gloss = black * (1.0 - pumice);
-        }
-
-        // Snow glitters, and frozen water is deep blue with white cracks.
-        float frozen_ = share_of(${cover("sea ice")}, ${cover("ice")});
-        if (frozen_ > 0.0) {
-        // Plates between long, thin, crooked cracks, dusted with drifted snow.
-        vec3 bent_ = p * 0.55 + vec3(noise(p * 1.7), noise(p * 1.7 + 9.0), 0.0) * 0.5;
-        float split = 1.0 - smoothstep(0.0, 0.018, abs(noise(bent_) - 0.5));
-        split = max(split, 0.6 * (1.0 - smoothstep(0.0, 0.03, abs(noise(bent_ * 2.7 + 4.0) - 0.5))));
-        float drift = smoothstep(0.5, 0.72, layered(p * 0.5 + 2.0));
-        vec3 plate = mix(${linear("#1d6a96")}, ${linear("#6fb6d6")}, noise(p * 0.3));
-        c = mix(c, mix(mix(plate, ${linear("#d8effa")}, split * 0.55), ${linear("#eef6fb")}, drift * 0.85), frozen_ * 0.9);
-        gloss = max(gloss, frozen_ * 0.7 * (1.0 - drift));
-        }
-        float snowy = share_of(${cover("snow")}, -1) * close;
-        if (snowy > 0.0) c += snowy * smoothstep(0.86, 0.95, noise(p * 30.0)) * 0.35;
-
-        // Hollows lie in shade and crests catch the light, as they would under an open sky.
-        c *= clamp(1.0 - 1.6 * vHollow, 0.45, 1.35);
-        c *= 1.0 - levelLine();
-        // Paths are drawn as a thin glowing outline, and fade while the player only watches.
-        float own = max(share.x, max(share.y, share.z));
-        float border = smoothstep(0.62, 0.5, own);
-        diffuseColor.rgb = mix(max(c, 0.0), ${rgb(PATH_LIGHT)}, here.b * max(guide, contours) * (0.16 + 0.6 * border));`;
-
-/** The lit skins' land, with covers that blend into each other where they meet. */
-export function landMaterial(wild: boolean): THREE.Material {
+/** One clear colour for each hexagon, shaped by light alone. */
+export function landMaterial(): THREE.Material {
   return bend(new THREE.MeshStandardMaterial({ roughness: 0.95 }), {
-    name: wild ? "wild land" : "land",
-    uniforms: { ...landUniforms, ...colors(wild ? WILD : DETAILED) },
+    name: "land",
+    uniforms: { ...landUniforms, lows: { value: LOW.map(light) }, highs: { value: HIGH.map(light) } },
     vertex: {
-      common: `#include <common>\nvarying vec3 vUp;\nvarying float vHollow;\n${LAND_VERTEX}\n${wild ? NOISE + TERRAIN : ""}`,
+      common: `#include <common>\nvarying vec3 vUp;\nvarying float vHollow;\n${LAND_VERTEX}`,
       beginnormal_vertex: "vec3 objectNormal = vec3(0.0, 1.0, 0.0);", // replaced below
       begin_vertex: /* glsl */ `
         vDir = wrap(position);
@@ -321,11 +174,9 @@ export function landMaterial(wild: boolean): THREE.Material {
         float off = max(0.6 * tileWidth, spacing);
         float e = heightAt(vDir + east * off), w = heightAt(vDir - east * off);
         float n = heightAt(vDir + north * off), s = heightAt(vDir - north * off);
-        float rise = e - w, climb = n - s;
-        vec3 slope = normalize(vDir - (east * rise + north * climb) / (2.0 * off));
+        vec3 slope = normalize(vDir - (east * (e - w) + north * (n - s)) / (2.0 * off));
         float height = heightAt(vDir);
         vHollow = ((e + w + n + s) * 0.25 - height) / tileWidth;
-        ${wild ? WILD_HEIGHT : ""}
         vec3 transformed = vDir * (1.0 + height);`,
       project_vertex: /* glsl */ `
         vNormal = normalize((viewMatrix * vec4(bendNormal(slope, vDir), 0.0)).xyz);
@@ -338,101 +189,63 @@ export function landMaterial(wild: boolean): THREE.Material {
         uniform vec3 skyColor;
         varying vec3 vUp;
         varying float vHollow;
-        float wet, fine, lava, city, close, bump, gloss, scar;
-        ${wild ? "uniform float guide;" : ""}
+        float wet, lava, close;
         ${LAND_FRAGMENT}
-        ${NOISE}
-        ${wild ? TERRAIN : ""}`,
-      normal_pars_fragment: `#include <normal_pars_fragment>\n${ROUGH}
-        vec3 square(vec3 p, float size) { return floor(p / size); }`,
+        ${NOISE}`,
+      normal_pars_fragment: `#include <normal_pars_fragment>\n${ROUGH}`,
       color_fragment: /* glsl */ `
         vec3 dir = normalize(vDir);
         float line = findHexagon(dir);
         // In hexagon widths, so patterns keep their size whatever the size of the planet.
         vec3 p = dir / tileWidth;
         // Fine detail fades with distance, where it would only shimmer.
-        float away = vFar / viewScale;
-        close = (1.0 - smoothstep(0.7, 2.6, away)) * (1.0 - smoothstep(0.15, 0.6, viewScale));
-        fine = (layered(p * 2.3) - 0.5) * close;
-
-        // Ragged edges between covers rather than hexagonal ones.
-        vec3 mixed = share;
-        for (int k = 0; k < 3; k++) mixed[k] += (noise(p * 3.1 + float(ids[k] % 61) * 5.0) - 0.5) * 0.45 * close * smoothstep(0.0, 0.2, share[k]);
-        mixed = max(mixed - max(mixed.x, max(mixed.y, mixed.z)) + 0.22, 0.0);
-        mixed /= mixed.x + mixed.y + mixed.z;
-        vec3 c = vec3(0.0);
-        wet = 0.0;
-        for (int k = 0; k < 3; k++) {
-          vec4 tile = near[k];
-          int kind = int(tile.r + 0.5);
-          vec3 shade = coverColor(tile);
-          bool water = kind == ${cover("sea")} || kind == ${cover("deep sea")} || kind == ${cover("river")};
-          if (water) wet += mixed[k];
-          else shade *= 0.93 + 0.7 * fine + 0.14 * close * (noise(p * 14.0) - 0.5);
-          if (kind == ${cover("forest")}) shade *= mix(1.0, 0.45 + 1.1 * noise(p * 9.0), close);
-          if (kind == ${cover("farm")}) {
-            // Every field has its own direction and crop.
-            float field = hash(square(p, 0.7));
-            vec3 rows = field < 0.5 ? vec3(18.0, 0.0, 9.0) : vec3(0.0, 9.0, -18.0);
-            shade *= mix(1.0, (0.75 + 0.5 * field) * (0.85 + 0.25 * sin(dot(p, rows))), close);
-          }
-          if (kind == ${cover("town")}) shade *= mix(1.0, 0.55 + 0.9 * hash(square(p, 0.22)), close);
-          if (kind == ${cover("district")}) shade *= mix(1.0, 0.4 + 1.1 * hash(square(p, 0.13)), close);
-          if (kind == ${cover("highway")}) shade *= mix(1.0, 0.7 + 0.6 * step(0.6, fract(dot(p, vec3(3.0, 5.0, 4.0)))), close * 0.5);
-          c += shade * mixed[k];
+        close = (1.0 - smoothstep(0.7, 2.6, vFar / viewScale)) * (1.0 - smoothstep(0.15, 0.6, viewScale));
+        vec3 c = coverColor(here);
+        wet = isCover(here, ${cover("sea")}) || isCover(here, ${cover("deep sea")}) || isCover(here, ${cover("river")}) ? 1.0 : 0.0;
+        lava = isCover(here, ${cover("magma")}) ? mix(0.7, smoothstep(0.34, 0.6, layered(p * 0.9 + time * 0.05)), close) : 0.0;
+        int own = share.x >= max(share.y, share.z) ? ids[0] : share.y >= share.z ? ids[1] : ids[2];
+        // Neighbours differ a little, so that wide plains do not look flat.
+        c *= 1.0 + (1.0 - wet) * 0.1 * (hash(vec3(float(own % 971), 1.0, 2.0)) - 0.5);
+        if (isCover(here, ${cover("forest")})) c *= mix(1.0, 0.6 + 0.8 * noise(p * 7.0), close);
+        if (isCover(here, ${cover("farm")})) {
+          vec3 rows = own % 2 == 0 ? vec3(18.0, 0.0, 9.0) : vec3(0.0, 9.0, -18.0);
+          c *= mix(1.0, 0.9 + 0.16 * sin(dot(p, rows)), close);
         }
-        // The rules decide which hexagons are magma, so its edge follows them exactly.
-        lava = isCover(here, ${cover("magma")}) ? mix(0.6, smoothstep(0.34, 0.56, layered(p * 0.9 + time * 0.03)), close) : 0.0;
-        city = isCover(here, ${cover("district")}) ? mix(0.25, step(${wild ? "0.9" : "0.72"}, hash(square(p, 0.09))), close) : 0.0;
         float steep = 1.0 - clamp(dot(normalize(vNormal), vUp), 0.0, 1.0);
-        c *= 1.0 - 0.5 * smoothstep(0.02, 0.35, steep) * (1.0 - wet);
-        bump = fine * 0.035;
-        gloss = 0.0;
-        scar = 0.0;
-        ${wild ? WILD_COLOR : DETAILED_COLOR}`,
-      roughnessmap_fragment: "#include <roughnessmap_fragment>\nroughnessFactor = mix(mix(roughnessFactor, 0.12, gloss), 0.16, wet);",
+        c *= 1.0 - 0.45 * smoothstep(0.02, 0.35, steep) * (1.0 - wet);
+        // Hollows lie in shade and crests catch the light, as they would under an open sky.
+        c *= clamp(1.0 - 1.2 * vHollow, 0.6, 1.3);
+        c *= (1.0 - (wet > 0.0 ? 0.06 : 0.16) * line * (1.0 - contours)) * (1.0 - levelLine());
+        diffuseColor.rgb = mix(c, ${rgb(light(PATH))}, here.b * 0.8);`,
+      roughnessmap_fragment: "#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.45, wet);",
       normal_fragment_maps: /* glsl */ `
-        // Broken rock has flat faces and hard edges.
-        vec3 cut = normalize(mix(normal, normalize(cross(dFdx(vViewPosition), dFdy(vViewPosition))), scar * close * 0.75));
-        vec3 land = rough(cut, bump * tileWidth);
         float waves = (noise(p * 5.0 + time * 0.5) + noise(p * 8.0 - time * 0.7)) * 0.0035 * tileWidth * close;
-        normal = normalize(mix(land, rough(vUp, waves), wet));`,
+        // Young rock has flat faces and hard edges.
+        float young = isCover(here, ${cover("basalt")}) || isCover(here, ${cover("magma")}) ? 0.85 : 0.0;
+        vec3 cut = normalize(mix(normal, normalize(cross(dFdx(vViewPosition), dFdy(vViewPosition))), young));
+        normal = normalize(mix(cut, rough(vUp, waves), wet));`,
       emissivemap_fragment: `#include <emissivemap_fragment>
-        totalEmissiveRadiance += ${linear("#ff4a10")} * (isCover(here, ${cover("magma")}) ? 0.25 + 1.6 * lava : 0.0)
-          + ${linear("#ffd98a")} * city * 0.9 + ${rgb(PATH_LIGHT)} * here.b * ${wild ? "0.12 * guide" : "0.25"};`,
+        totalEmissiveRadiance += ${linear("#ff4a10")} * (lava > 0.0 ? 0.3 + 1.3 * lava : 0.0) + ${rgb(light(PATH))} * here.b * 0.25;`,
       opaque_fragment: /* glsl */ `
         // Water mirrors more sky at a shallow angle.
         float mirror = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 3.0);
-        outgoingLight = mix(outgoingLight, skyColor, wet * mirror * 0.75);
+        outgoingLight = mix(outgoingLight, skyColor, wet * mirror * 0.6);
         #include <opaque_fragment>`,
     },
   });
 }
 
-/** Old, dense, blue ice, split into blocks, that carries broken rock along its edges. */
-const WILD_ICE = /* glsl */ `
-        float block = abs(noise(vec3(bow * 1.5, vAlong.y * 2.2, 8.0)) - 0.5) * 2.0;
-        float cleft = 1.0 - smoothstep(0.0, 0.16, block);
-        crack = max(crack, cleft);
-        float old = noise(vec3(bow * 0.7, vAlong.y * 1.4, 21.0));
-        iceColor = mix(${linear("#3f9fdc")}, ${linear("#d9f1fc")}, clamp(old * 0.7 + grain * 0.6 - 0.2, 0.0, 1.0));
-        iceColor = mix(iceColor, ${linear("#04345f")}, crack * 0.85);
-        // Rubble lies along the foot of the walls.
-        float rubble = smoothstep(0.985, 1.0, vEdge);
-        iceColor = mix(iceColor, ${linear("#3a3633")} * (0.4 + 1.3 * noise(vec3(vAlong * 5.0, 4.0))), rubble * 0.85);
-        deep = crack * (1.0 - rubble) + 0.25 * (1.0 - old) * (1.0 - rubble);`;
-
 /** The glacier itself: cracked ice. */
-export function bodyMaterial(wild: boolean): THREE.Material {
+export function bodyMaterial(): THREE.Material {
   return bend(new THREE.MeshStandardMaterial({ roughness: 0.25, flatShading: true }), {
-    name: wild ? "wild body" : "body",
+    name: "body",
     uniforms: landUniforms,
     vertex: {
-      common: "#include <common>\nattribute vec3 along;\nvarying vec2 vAlong;\nvarying float vEdge;",
-      begin_vertex: "#include <begin_vertex>\nvAlong = along.xy;\nvEdge = along.z;",
+      common: "#include <common>\nattribute vec2 along;\nvarying vec2 vAlong;",
+      begin_vertex: "#include <begin_vertex>\nvAlong = along;",
     },
     fragment: {
-      common: "#include <common>\nuniform float tileWidth;\nuniform vec3 skyColor;\nvarying vec2 vAlong;\nvarying float vEdge;\nfloat relief, deep;",
+      common: "#include <common>\nuniform float tileWidth;\nuniform vec3 skyColor;\nvarying vec2 vAlong;\nfloat relief, deep;",
       normal_pars_fragment: `#include <normal_pars_fragment>\n${NOISE}${ROUGH}`,
       color_fragment: /* glsl */ `
         // vAlong is hexagons behind the tip and across, so the pattern travels with the body.
@@ -441,12 +254,15 @@ export function bodyMaterial(wild: boolean): THREE.Material {
         float cracks = abs(noise(vec3(bow * 3.2, vAlong.y * 0.9, 3.0)) - 0.5) * 2.0;
         float crack = 1.0 - smoothstep(0.0, 0.12, cracks);
         float grain = layered(vec3(vAlong * 9.0, 0.0));
-        vec3 iceColor = mix(vec3(0.62, 0.83, 0.93), vec3(0.93, 0.97, 1.0), grain);
-        iceColor = mix(iceColor, vec3(0.04, 0.3, 0.5), crack * 0.7);
-        deep = 0.0;
-        ${wild ? WILD_ICE : ""}
+        // Old, dense, blue ice, split into blocks.
+        float block = abs(noise(vec3(bow * 1.5, vAlong.y * 2.2, 8.0)) - 0.5) * 2.0;
+        crack = max(crack, 1.0 - smoothstep(0.0, 0.16, block));
+        float old = noise(vec3(bow * 0.7, vAlong.y * 1.4, 21.0));
+        vec3 iceColor = mix(${linear("#3f9fdc")}, ${linear("#d9f1fc")}, clamp(old * 0.7 + grain * 0.6 - 0.2, 0.0, 1.0));
+        iceColor = mix(iceColor, ${linear("#04345f")}, crack * 0.85);
+        deep = crack + 0.25 * (1.0 - old);
         diffuseColor.rgb = iceColor;
-        relief = (grain * 0.007 - crack * ${wild ? "0.004" : "0.014"}) * tileWidth;`,
+        relief = (grain * 0.007 - crack * 0.004) * tileWidth;`,
       roughnessmap_fragment: "#include <roughnessmap_fragment>\nroughnessFactor = 0.45;",
       normal_fragment_maps: "normal = rough(normal, relief);",
       emissivemap_fragment: `#include <emissivemap_fragment>

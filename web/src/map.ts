@@ -1,7 +1,8 @@
 import { Vector3 } from "three";
 import type { Game } from "../pkg/sim.js";
 import type { Board } from "./board";
-import { FLASH, LEVELS, PATH, PRIZES, readPrizes, type Rival } from "./look";
+import { FROST, FROSTED, HIGH, LEVELS, LOW, PATH, readMeteorites } from "./look";
+import { text } from "./params";
 
 /** The view the map is drawn for: the glacier in the middle, travelling up. */
 interface Frame { at: Vector3; ahead: Vector3; right: Vector3 }
@@ -56,18 +57,19 @@ export class PlanetMap {
     const image = new ImageData(this.land.width, this.land.height);
     const { data } = this.board;
     this.tiles.forEach((tile, i) => {
-      const [kind, level] = [data[tile * 4], data[tile * 4 + 1] / (LEVELS - 1)];
-      const [low, high] = [FLASH.low[kind], FLASH.high[kind]];
-      image.data[i * 4] = (low.r + (high.r - low.r) * level) * 255;
-      image.data[i * 4 + 1] = (low.g + (high.g - low.g) * level) * 255;
-      image.data[i * 4 + 2] = (low.b + (high.b - low.b) * level) * 255;
+      const [kind, level] = [data[tile * 4], Math.min((data[tile * 4 + 1] % FROSTED) / LEVELS, 1)];
+      const white = data[tile * 4 + 1] < FROSTED ? 0 : FROST;
+      const [low, high] = [LOW[kind], HIGH[kind]];
+      image.data[i * 4] = ((low.r + (high.r - low.r) * level) * (1 - white) + white) * 255;
+      image.data[i * 4 + 1] = ((low.g + (high.g - low.g) * level) * (1 - white) + white) * 255;
+      image.data[i * 4 + 2] = ((low.b + (high.b - low.b) * level) * (1 - white) + white) * 255;
       image.data[i * 4 + 3] = 255;
     });
     this.land.getContext("2d")!.putImageData(image, 0, 0);
   }
 
   /** `focus` is the point in view, which may not be the glacier. */
-  draw(pos: Vector3, heading: Vector3, focus: Vector3, rivals: Rival[], mass: number) {
+  draw(pos: Vector3, heading: Vector3, focus: Vector3) {
     this.turn(pos, heading);
     this.paint();
     const { ctx } = this;
@@ -92,9 +94,8 @@ export class PlanetMap {
       ctx.arc(...spot(d), radius * px, 0, 2 * Math.PI);
       ctx.fill();
     };
-    for (const { kind, pos: at } of readPrizes(this.game, pos, 0)) dot(at, 2, PRIZES[kind].color); // what it senses
+    for (const { pos: at } of readMeteorites(this.game)) dot(at, 2.5, text("models", "METEORITE"));
     for (const tile of this.board.path) dot(this.board.centre(tile), 1, `#${PATH.getHexString()}`);
-    for (const rival of rivals) dot(rival.pos, 3, rival.mass > mass ? "#ff6a5a" : "#7be08c");
     // The glacier, pointing the way it travels.
     ctx.beginPath();
     for (const [x, y] of [[0, -8], [5, 5], [-5, 5]]) ctx.lineTo(middle + x * px, middle + y * px);
