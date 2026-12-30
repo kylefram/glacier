@@ -34,7 +34,8 @@ function stir(grew: boolean) {
 const COLD = "#8fd8ff";
 const HARM = "#ff3b1f";
 const GAIN = "#ffe9a8";
-const FLOAT_FROM = number("view", "FLOAT_FROM");
+/** Gains float up once they add up to this share of the mass. */
+const FLOAT_FROM = 0.04;
 const randomSeed = () => Math.floor(Math.random() * 2 ** 32);
 
 function read(game: Game) {
@@ -110,7 +111,7 @@ async function start(nextWorld: World, nextSeed: number, width?: number): Promis
     tick++;
   };
   while (true) {
-    while (saved.commands[next]?.[0] === tick) apply(fresh, saved.commands[next++][1]);
+    while (saved.commands[next]?.[0] === tick) fresh.obey(saved.commands[next++][1]);
     if (tick >= saved.ticks || fresh.is_burnt) break;
     step();
     if (!(await breathe())) return;
@@ -126,7 +127,7 @@ async function start(nextWorld: World, nextSeed: number, width?: number): Promis
   }
   saved.ticks = tick;
   if (found && width) {
-    apply(fresh, -4 - width);
+    fresh.obey(-4 - width);
     saved.commands.push([tick, -4 - width]);
   }
 
@@ -165,7 +166,7 @@ function photograph() {
   if (loading || game.is_burnt) return;
   keep(world.name, { seed, ticks: save.ticks, given: save.commands.length, game: game.snapshot() });
 }
-setInterval(photograph, number("view", "SNAPSHOT_EVERY") * 1000);
+setInterval(photograph, 60_000);
 document.addEventListener("visibilitychange", () => document.hidden && photograph());
 
 function remember() {
@@ -175,17 +176,9 @@ function remember() {
 }
 addEventListener("pagehide", remember);
 
-/** See `Command`. */
-function apply(game: Game, order: number) {
-  if (order >= 0) game.select(order);
-  else if (order >= -3) game.steer(order + 2);
-  else if (order === -4) game.leave_planet();
-  else game.set_out_again(-4 - order);
-}
-
 /** Everything the player does goes through here, so that it is saved. */
 function command(order: number) {
-  apply(game, order);
+  game.obey(order);
   save.commands.push([save.ticks, order]);
   remember();
   refreshPlan();
@@ -221,17 +214,17 @@ function refreshPlan() {
   board.readPath();
 }
 
-// Below the snowflake glaciers run freely; above the steam water boils away.
-$("snows").style.bottom = `${heightOf(number("climate", "THAW"))}px`;
-$("boils").style.bottom = `${heightOf(number("climate", "HOT"))}px`;
+const [FREEZES, BOILS] = [number("climate", "FREEZES"), number("climate", "BOILS")];
+// Below the snowflake glaciers run freely; above the steam water boils away, first at the equator, which is warmer.
+$("snows").style.bottom = `${heightOf(FREEZES)}px`;
+$("boils").style.bottom = `${heightOf(BOILS - number("planet", "POLE_COLD") / 2)}px`;
 /** Pixels up the thermometer, which starts above its bulb. */
 function heightOf(heat: number) {
   return 27 + heat * 120;
 }
 /** From ice blue through mild yellow to red. */
 function heatColor(heat: number) {
-  const [thaw, still] = [number("climate", "THAW"), number("climate", "STANDSTILL")];
-  const hue = heat < thaw ? 210 - (30 * heat) / thaw : 60 * (1 - Math.min((heat - thaw) / (still - thaw), 1));
+  const hue = heat < FREEZES ? 210 - (30 * heat) / FREEZES : 60 * (1 - Math.min((heat - FREEZES) / (BOILS - FREEZES), 1));
   return `hsl(${Math.round(hue)} 85% 58%)`;
 }
 /** The longest wait that the forecast shows, in minutes. */
@@ -295,7 +288,7 @@ function setOut(to: World, width: number) {
 }
 
 /** The share of its width that a glacier takes along to another planet. */
-const keeps = (to: World) => number("game", to.galaxy === world.galaxy ? "KEEPS_NEAR" : "KEEPS_FAR");
+const keeps = (to: World) => Number(text("game", "KEEPS").split(" ")[to.galaxy === world.galaxy ? 0 : 1]);
 
 /** Shows the planets to choose from. Through a portal the glacier goes along, and until then time goes on here. */
 function openMenu(portal: boolean) {

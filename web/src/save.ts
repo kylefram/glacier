@@ -14,8 +14,8 @@ export interface Save {
 }
 
 // Raise the number whenever a change to the rules would replay old commands differently.
-const LAST = "glacier2-18:last";
-const key = (world: string, seed: number) => `glacier2-18:${world}:${seed}`;
+const LAST = "glacier2-19:last";
+const key = (world: string, seed: number) => `glacier2-19:${world}:${seed}`;
 
 export function load(world: string, seed: number): Save | undefined {
   try {
@@ -31,7 +31,7 @@ export function load(world: string, seed: number): Save | undefined {
 /** The seed of the planet of a world that has been visited, and that goes on by itself. */
 export function visited(world: string): number | undefined {
   try {
-    const seed = localStorage.getItem(`glacier2-18:${world}`);
+    const seed = localStorage.getItem(`glacier2-19:${world}`);
     return seed ? Number(seed) : undefined;
   } catch {
     return undefined;
@@ -91,7 +91,7 @@ let warned = false;
 export function store(world: string, seed: number, save: Save) {
   try {
     localStorage.setItem(key(world, seed), JSON.stringify(save));
-    localStorage.setItem(`glacier2-18:${world}`, String(seed));
+    localStorage.setItem(`glacier2-19:${world}`, String(seed));
     localStorage.setItem(LAST, `${world}:${seed}`);
   } catch (error) {
     if (!warned) console.error("Progress cannot be saved in this browser", error);
@@ -102,7 +102,7 @@ export function store(world: string, seed: number, save: Save) {
 export function remove(world: string, seed: number) {
   try {
     localStorage.removeItem(key(world, seed));
-    localStorage.removeItem(`glacier2-18:${world}`);
+    localStorage.removeItem(`glacier2-19:${world}`);
     localStorage.removeItem(LAST);
   } catch {
     // Nothing was saved in the first place.

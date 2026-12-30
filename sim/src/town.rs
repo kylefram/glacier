@@ -4,14 +4,32 @@
 
 use crate::Rng;
 use crate::climate::Climate;
-use crate::life::{FARM, FOREST, GRASS, Life, MEGA};
+use crate::life::{FARM, FOREST, GRASS, LOOKS_EVERY, Life, MEGA};
 use crate::params::town::*;
-use crate::planet::{DAMP_EVERY, FREEZING, Planet};
-use crate::tiles::{TILE_WIDTH, TileHasher};
+use crate::planet::Planet;
+use crate::tiles::{TILE_COUNT, TILE_WIDTH, TileHasher};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 use std::hash::BuildHasherDefault;
+
+/// The most towns at once, and the most herds.
+const MOST: usize = 260;
+const HERDS: usize = 260;
+/// How far beyond its edge a town farms, in hexagons.
+const FIELDS: f32 = 5.0;
+/// The most hexagons that magma adds to a city before it is a mega-city, and the people each brings.
+const FED: usize = 60;
+const FEEDS: f32 = 0.5;
+/// Each town builds roads to this many of its neighbours, no farther off than this many hexagons, and goes
+/// this many out of its way to avoid a slope of one level.
+const ROADS_EACH: usize = 3;
+const ROAD_REACH: f32 = 45.0;
+const ROAD_CLIMB: f32 = 3.0;
+/// Hexagons to look at before giving up on a road.
+const ROAD_SEARCH: usize = 5000;
+/// How likely a herd is to move on each time it is looked at.
+const ROAMS: f32 = 0.35;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Herd {
@@ -23,7 +41,7 @@ pub struct Herd {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Town {
     /// Never used again, to tell towns apart.
-    pub id: u32,
+    pub id: u16,
     /// The hexagon in its middle.
     pub tile: u32,
     pub people: f32,
@@ -32,7 +50,7 @@ pub struct Town {
     /// The hexagons that magma added beyond its round shape. All of them, for a mega-city.
     pub sprawl: Vec<u32>,
     /// The most hexagons it has had as a mega-city.
-    pub most: usize,
+    pub most: u16,
 }
 
 impl Town {
@@ -58,6 +76,7 @@ pub struct Road {
 pub struct People {
     pub herds: Vec<Herd>,
     named: u32,
+    founded: u16,
     pub towns: Vec<Town>,
     pub roads: Vec<Road>,
     /// Magma beside cities, which becomes part of them once it has set.
@@ -69,7 +88,7 @@ pub struct People {
 /// Whether people can build here at all.
 fn is_land(planet: &Planet, climate: &Climate, tile: usize) -> bool {
     !planet.is_sea(tile)
-        && !planet.under_ice[tile]
+        && !planet.under_ice(tile)
         && !planet.is_molten(climate, tile)
         && !planet.tiles.is_peak(tile)
 }
@@ -83,9 +102,9 @@ impl People {
     }
 
     pub fn found(&mut self, tile: usize) {
-        self.named += 1;
+        self.founded += 1;
         self.towns.push(Town {
-            id: self.named,
+            id: self.founded,
             tile: tile as u32,
             people: 0.0,
             level: 0,
@@ -96,13 +115,13 @@ impl People {
 }
 
 impl Life {
-    /// Looks at every herd, town and road once in DAMP_EVERY turns, which `phase` counts.
+    /// Looks at every herd, town and road once in LOOKS_EVERY turns, which `phase` counts.
     pub fn live(&mut self, rng: &mut Rng, climate: &Climate, planet: &mut Planet, phase: u32) {
         let mut people = std::mem::take(&mut self.people);
         let mut i = 0;
         people.towns.retain_mut(|town| {
             i += 1;
-            if i % DAMP_EVERY != phase {
+            if i % LOOKS_EVERY != phase {
                 true
             } else if town.is_mega() {
                 self.sprawl(town, &mut people.forge, rng, climate, planet)
@@ -128,23 +147,25 @@ impl Life {
         let green = |t: usize| (GRASS..=FOREST).contains(&self.stage[t]);
         people.herds.retain_mut(|herd| {
             if rng.unit() < ROAMS {
-                let ring = &planet.tiles.neighbours[herd.tile as usize];
-                let next = ring[(rng.unit() * ring.len() as f32) as usize];
+                let next = planet.tiles.any_beside(rng, herd.tile as usize);
                 if green(next) {
                     herd.tile = next as u32;
                 }
             }
             green(herd.tile as usize)
         });
-        let alive = self.living();
-        let room = (alive.len() / HERD_SPACE).min(HERDS);
-        for _ in people.herds.len()..room.min(people.herds.len() + 2) {
-            let tile = alive[(rng.unit() * alive.len() as f32) as usize];
-            if green(tile as usize) {
+        if people.herds.len() >= HERDS {
+            return;
+        }
+        let room = (0..TILE_COUNT).filter(|&t| green(t)).count() / HERD_SPACE;
+        // A few tries to hit upon green land.
+        for _ in 0..8 {
+            let tile = (rng.unit() * TILE_COUNT as f32) as usize;
+            if people.herds.len() < room && green(tile) {
                 people.named += 1;
                 people.herds.push(Herd {
                     id: people.named,
-                    tile,
+                    tile: tile as u32,
                 });
             }
         }
@@ -164,7 +185,7 @@ impl Life {
             }
             return false;
         }
-        if planet.warmth(climate, tile) < FREEZING {
+        if planet.is_cold(climate, tile) {
             return true;
         }
         let stands = |&&t: &&usize| self.stage[t] > FARM;
@@ -177,7 +198,7 @@ impl Life {
             .tiles
             .within(middle, town.reach() + FIELDS * TILE_WIDTH);
         let fields = around.iter().filter(|&&t| self.stage[t] >= FARM).count();
-        town.people += GROWTH * fields as f32 / around.len() as f32;
+        town.people += fields as f32 / around.len() as f32;
 
         let level = PEOPLE.iter().rposition(|&least| town.people >= least);
         let before = town.reach();
@@ -191,7 +212,7 @@ impl Life {
         let stage = FARM + 1 + town.level;
         for t in planet.tiles.within(middle, town.reach()) {
             if is_land(planet, climate, t) && self.stage[t] != stage {
-                self.build(t, stage);
+                self.stage[t] = stage;
                 self.owner[t] = town.id;
             }
         }
@@ -223,7 +244,7 @@ impl Life {
         if count == 0 {
             return false;
         }
-        town.most = town.most.max(count);
+        town.most = town.most.max(count as u16);
         if self.stage[town.tile as usize] != MEGA {
             town.tile = town.sprawl[count / 2];
         }
@@ -232,8 +253,7 @@ impl Life {
         }
         for _ in 0..(count as f32 * FORGES).ceil() as usize {
             let from = town.sprawl[(rng.unit() * count as f32) as usize] as usize;
-            let ring = &planet.tiles.neighbours[from];
-            let to = ring[(rng.unit() * ring.len() as f32) as usize];
+            let to = planet.tiles.any_beside(rng, from);
             let free = self.stage[to] <= FARM && is_land(planet, climate, to);
             if free && !planet.is_cold(climate, to) {
                 planet.glow(to, climate, self);
@@ -251,15 +271,14 @@ impl Life {
             if planet.is_molten(climate, tile) {
                 return true;
             }
-            let ring = planet.tiles.neighbours[tile].iter();
-            let beside = ring.copied().find(|&n| self.stage[n] > FARM);
+            let beside = planet.tiles.ring(tile).find(|&n| self.stage[n] > FARM);
             if let Some(beside) = beside
                 && self.stage[tile] <= FARM
                 && is_land(planet, climate, tile)
                 && let Some(town) = towns.iter_mut().find(|t| t.id == self.owner[beside])
                 && (town.is_mega() || town.sprawl.len() < FED)
             {
-                self.build(tile, FARM + 1 + town.level);
+                self.stage[tile] = FARM + 1 + town.level;
                 self.owner[tile] = town.id;
                 town.sprawl.push(t);
                 town.people += FEEDS;
@@ -269,8 +288,7 @@ impl Life {
     }
 
     pub fn is_beside_city(&self, planet: &Planet, tile: usize) -> bool {
-        let mut ring = planet.tiles.neighbours[tile].iter();
-        ring.any(|&t| self.stage[t] > FARM)
+        planet.tiles.ring(tile).any(|t| self.stage[t] > FARM)
     }
 
     /// Whether the hexagon that a glacier just ate was the last one of a great mega-city.
@@ -281,7 +299,7 @@ impl Life {
         };
         let stands = |&t: &u32| self.stage[t as usize] == MEGA;
         let fallen = !towns[i].sprawl.iter().any(stands);
-        fallen && towns.remove(i).most >= PORTAL_FROM
+        fallen && towns.remove(i).most as usize >= PORTAL_FROM
     }
 
     /// Puts a mega-city on these hexagons, for tests.
@@ -289,11 +307,11 @@ impl Life {
     pub fn raise_mega(&mut self, tiles: &[usize]) {
         self.people.found(tiles[0]);
         let town = self.people.towns.last_mut().unwrap();
-        (town.level, town.people, town.most) = (MEGA - FARM - 1, 1e3, PORTAL_FROM);
+        (town.level, town.people, town.most) = (MEGA - FARM - 1, 1e3, PORTAL_FROM as u16);
         town.sprawl = tiles.iter().map(|&t| t as u32).collect();
         let id = town.id;
         for &tile in tiles {
-            self.build(tile, MEGA);
+            self.stage[tile] = MEGA;
             self.owner[tile] = id;
         }
     }
@@ -363,7 +381,7 @@ fn way(climate: &Climate, planet: &Planet, from: usize, to: usize) -> Option<Vec
             return Some(way);
         }
         let cost = reached[&tile].0;
-        for &next in &tiles.neighbours[tile] {
+        for next in tiles.ring(tile) {
             if !is_land(planet, climate, next) {
                 continue;
             }
@@ -380,8 +398,9 @@ fn way(climate: &Climate, planet: &Planet, from: usize, to: usize) -> Option<Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::MINUTES_PER_TURN as TURN;
     use crate::life::BARE;
-    use crate::planet::TURN;
+    use crate::pack::Frost;
 
     #[test]
     fn a_town_grows_through_every_stage_joins_others_and_falls_to_ice() {
@@ -397,21 +416,21 @@ mod tests {
         // Two villages amid farms on the flat.
         let middle = (0..tiles.centres.len())
             .filter(|&t| tiles.centres[t].y.abs() < 0.3 && !tiles.is_peak(t))
-            .find(|&t| planet.warmth(&at(0.0), t) > FREEZING)
+            .find(|&t| !planet.is_cold(&at(0.0), t))
             .unwrap();
         let place = tiles.centres[middle];
         for tile in tiles.within(place, 40.0 * TILE_WIDTH) {
-            life.build(tile, FARM);
+            life.stage[tile] = FARM;
         }
         let other = tiles.at((place + place.cross(glam::Vec3::Y) * 25.0 * TILE_WIDTH).normalize());
         for tile in [middle, other] {
-            life.build(tile, FARM + 1);
+            life.stage[tile] = FARM + 1;
             life.people.found(tile);
         }
         let mut reached = vec![];
         for i in 0..(40.0 / TURN) as u32 {
             let minute = i as f32 * TURN;
-            life.live(&mut rng, &at(minute), &mut planet, i % DAMP_EVERY);
+            life.live(&mut rng, &at(minute), &mut planet, i % LOOKS_EVERY);
             if life.people.towns[0].level as usize == reached.len() {
                 reached.push(minute);
             }
@@ -425,7 +444,7 @@ mod tests {
         let road = &life.people.roads[0].tiles;
         assert!(
             road.windows(2)
-                .all(|w| tiles.neighbours[w[0] as usize].contains(&(w[1] as usize)))
+                .all(|w| tiles.ring(w[0] as usize).any(|t| t == w[1] as usize))
         );
         assert!(life.count(FARM + 4) > 40);
 
@@ -433,15 +452,16 @@ mod tests {
         let before = life.people.towns[0].people;
         for &tile in &tiles.within(place, 9.0 * TILE_WIDTH) {
             if tiles.centres[tile].y > place.y + TILE_WIDTH {
-                planet.under_ice[tile] = true;
+                planet.ice[tile] = Frost::new(9, 1);
                 life.kill(tile);
             }
         }
         // Water and ice both take land for good while they lie there.
-        (0..DAMP_EVERY).for_each(|p| life.live(&mut rng, &at(41.0), &mut planet, p));
+        (0..LOOKS_EVERY).for_each(|p| life.live(&mut rng, &at(41.0), &mut planet, p));
         assert!(life.people.towns[0].people <= before + 1.0);
         life.kill(middle);
-        (1..=DAMP_EVERY).for_each(|p| life.live(&mut rng, &at(41.1), &mut planet, p % DAMP_EVERY));
+        (1..=LOOKS_EVERY)
+            .for_each(|p| life.live(&mut rng, &at(41.1), &mut planet, p % LOOKS_EVERY));
         assert!(life.people.towns.len() == 1 && life.people.roads.is_empty());
         assert!(
             tiles
@@ -454,7 +474,7 @@ mod tests {
         // The other one goes on to become a mega-city, and keeps every hexagon it had.
         for i in 0..(20.0 / TURN) as u32 {
             let climate = at(42.0 + i as f32 * TURN);
-            life.live(&mut rng, &climate, &mut planet, i % DAMP_EVERY);
+            life.live(&mut rng, &climate, &mut planet, i % LOOKS_EVERY);
         }
         assert!(life.people.towns[0].is_mega() && life.count(MEGA) > 60);
         assert_eq!(life.count(FARM + 4), 0);
@@ -479,7 +499,7 @@ mod tests {
         let mut turns = |planet: &mut Planet, life: &mut Life, minutes: f32| {
             for i in 0..(minutes / TURN) as u32 {
                 minute += TURN;
-                life.live(&mut rng, &at(minute), planet, i % DAMP_EVERY);
+                life.live(&mut rng, &at(minute), planet, i % LOOKS_EVERY);
             }
         };
         turns(&mut planet, &mut life, 5.0);
@@ -496,9 +516,9 @@ mod tests {
         // An ordinary town only grows this way where magma reaches it.
         let mut life = Life::default();
         life.people.found(middle);
-        life.build(middle, FARM + 1);
+        life.stage[middle] = FARM + 1;
         life.owner[middle] = life.people.towns[0].id;
-        let beside = tiles.neighbours[middle][0];
+        let beside = tiles.way(middle, 0);
         planet.glow(beside, &at(20.0), &mut life);
         life.people.forge.push(beside as u32);
         life.live(&mut rng, &at(20.0), &mut planet, 0);

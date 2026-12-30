@@ -2,7 +2,7 @@
 //! twice, until the sun swells. Times are in real minutes since the glacier set out.
 
 pub use crate::params::climate::*;
-use crate::{Rng, World};
+use crate::{MINUTES_PER_TURN, Rng, World};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
@@ -22,37 +22,46 @@ pub struct Climate {
     pub swelling: f32,
 }
 
+/// Share of its life after which the sun swells and burns the planet.
+const SWELLING: f32 = 0.97;
+
 /// Eases from 0 to 1 as `x` goes from `from` to `to`.
 fn ease(from: f32, to: f32, x: f32) -> f32 {
     let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
+/// Planet minutes in whole turns.
+pub fn turns(minutes: f32) -> u16 {
+    (minutes / MINUTES_PER_TURN).round() as u16
+}
+
 impl Sun {
     pub fn new(rng: &mut Rng, world: &World) -> Self {
+        let [coldest, cold, mild, warm, hot, hottest] = HEATS;
         let life = LIFE * world.life * rng.between(0.95, 1.05);
         let lit = |heat: f32| {
-            let middle = 0.5 * (MILD_HEAT.0 + MILD_HEAT.1);
+            let middle = 0.5 * (mild + warm);
             (middle + (heat - middle) * world.swings + world.warmth).clamp(0.0, 0.95)
         };
-        let cold = lit(rng.range(COLD_HEAT));
-        let mut turns = vec![(0.0, cold), (COLD_START, cold)];
+        let first = lit(rng.between(coldest, cold));
+        let mut turns = vec![(0.0, first), (COLD_START, first)];
         let mut minute = COLD_START;
         // The first thaw is a mild one, to learn from.
-        let (mut hot_next, mut mild) = (true, true);
+        let (mut hot_next, mut is_mild) = (true, true);
         while minute < life {
             minute += rng.range(GAP) * world.gaps;
-            let heat = if mild {
-                MILD_HEAT
+            let heat = if is_mild {
+                (mild, warm)
             } else if hot_next {
-                HOT_HEAT
+                (hot, hottest)
             } else {
-                COLD_HEAT
+                (coldest, cold)
             };
             turns.push((minute, lit(rng.range(heat))));
             // A mild spell can lead either way. Hot and cold otherwise take turns.
-            hot_next = if mild { rng.unit() < 0.5 } else { !hot_next };
-            mild = !mild && rng.unit() < MILD_CHANCE;
+            hot_next = if is_mild { rng.unit() < 0.5 } else { !hot_next };
+            is_mild = !is_mild && rng.unit() < MILD_CHANCE;
         }
         Self { life, turns }
     }
@@ -85,9 +94,14 @@ impl Sun {
 }
 
 impl Climate {
-    /// How much of the way from the first thaw to a standstill: 0 in the cold, 1 when very hot.
+    /// How much of the way from freezing to boiling: 0 in the cold, 1 when very hot.
     pub fn thaw(&self) -> f32 {
-        ((self.heat - THAW) / (STANDSTILL - THAW)).clamp(0.0, 1.0)
+        ((self.heat - FREEZES) / (BOILS - FREEZES)).clamp(0.0, 1.0)
+    }
+
+    /// The time in whole turns, which take 2 bytes where minutes would take 4.
+    pub fn turn(&self) -> u16 {
+        turns(self.minute)
     }
 }
 
@@ -113,8 +127,8 @@ mod tests {
             assert!(sun.climate(sun.life).heat > 0.99);
             for (_, heat) in &sun.turns {
                 *match *heat {
-                    h if h < THAW => &mut icy,
-                    h if h < HOT_HEAT.0 => &mut mild,
+                    h if h < FREEZES => &mut icy,
+                    h if h < HEATS[4] => &mut mild,
                     _ => &mut hot,
                 } += 1;
             }

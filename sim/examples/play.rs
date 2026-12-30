@@ -4,10 +4,9 @@
 //!
 //! A log ends with the save of each game: its ticks and clicks, for localStorage in the browser.
 
-use sim::climate::HOT;
 use sim::rival::choose;
 use sim::tiles::TILE_WIDTH;
-use sim::{Game, REAL_SECONDS_PER_TICK, Rng};
+use sim::{Event, Game, REAL_SECONDS_PER_TICK, Rng};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Player {
@@ -49,12 +48,17 @@ struct Story {
     gone: f32,
 }
 
+fn basalt(game: &Game) -> usize {
+    let tiles = 0..game.planet.tiles.centres.len();
+    tiles.filter(|&t| game.planet.basalt.get(t)).count()
+}
+
 fn play(seed: u32, player: Player, most: f32, log: bool) -> Story {
     let (mut game, mut rng) = (Game::new(seed), Rng::new(seed ^ 0xA5A5));
     let mut story = Story::default();
     let mut clicks = Vec::new();
     let (mut ticks, mut fed, mut moved) = (0u32, 0.0, 0.0);
-    while !game.is_over() && game.minute() < most {
+    while !game.is_over(0) && game.minute() < most {
         if ticks.is_multiple_of(25) && game.me().course.len() < 3 {
             let tile = choose(
                 &game,
@@ -63,7 +67,7 @@ fn play(seed: u32, player: Player, most: f32, log: bool) -> Story {
                 &mut rng,
             );
             let clock = std::time::Instant::now();
-            game.select(tile);
+            game.select(0, tile);
             story.slowest_click = story.slowest_click.max(clock.elapsed().as_secs_f32() * 1e3);
             clicks.push([ticks as usize, tile]);
         }
@@ -74,15 +78,20 @@ fn play(seed: u32, player: Player, most: f32, log: bool) -> Story {
         story.slowest = story.slowest.max(took);
         story.slow += (took > 8.0) as u8 as f32;
         ticks += 1;
-        story.cuts += (game.cut > 0.0) as u8 as f32;
-        if log && game.cut > 0.0 {
+        let cut = |event: &Event| match *event {
+            Event::Cut { slot: 0, mass } => Some(mass),
+            _ => None,
+        };
+        let cut: f32 = game.events.iter().filter_map(cut).sum();
+        story.cuts += (cut > 0.0) as u8 as f32;
+        if log && cut > 0.0 {
             let g = game.me();
             println!(
                 "CUT at {:.1} min, {} wide, {:.0} hexagons left, {:.0} mass lost, path {}",
                 game.minute(),
                 g.widths(),
                 g.length() / TILE_WIDTH,
-                game.cut,
+                cut,
                 game.me().course.len()
             );
         }
@@ -115,7 +124,7 @@ fn play(seed: u32, player: Player, most: f32, log: bool) -> Story {
         phase[3] += (g.mass > before) as u8 as f32;
         if ticks.is_multiple_of(150) {
             let there = [
-                game.climate.thaw() > 0.0 && game.climate.heat < HOT,
+                game.climate.thaw() > 0.0 && game.climate.thaw() < 0.7,
                 game.planet.count_sea() > 300,
                 game.life.count(2) > 100,
                 !game.life.people.herds.is_empty(),
@@ -124,7 +133,7 @@ fn play(seed: u32, player: Player, most: f32, log: bool) -> Story {
                 game.life.count(5) > 0,
                 game.life.count(6) > 0,
                 game.life.count(7) > 0,
-                game.planet.basalt.iter().filter(|&&b| b).count() > 500,
+                basalt(&game) > 500,
                 game.life.count(8) > 0,
                 !game.planet.portals.is_empty(),
             ];
@@ -163,9 +172,9 @@ fn play(seed: u32, player: Player, most: f32, log: bool) -> Story {
     }
     story.slow *= 1000.0 / ticks as f32;
     story.lasted = game.minute();
-    story.basalt = game.planet.basalt.iter().filter(|&&b| b).count() as f32;
+    story.basalt = basalt(&game) as f32;
     story.share = game.minute() / game.sun.life;
-    story.end = if game.absorbed {
+    story.end = if game.me().absorbed {
         "absorbed"
     } else if game.me().has_melted() {
         "melted"

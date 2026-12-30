@@ -3,9 +3,12 @@ import * as THREE from "three";
 import type { Game } from "../pkg/sim.js";
 import { linear } from "./look";
 import { MOST, Standing } from "./models";
-import { number, text } from "./params";
+import { text } from "./params";
 
-const [CARS_AFTER, CAR_SPACE, CAR_SPEED] = ["CARS_AFTER", "CAR_SPACE", "CAR_SPEED"].map((name) => number("view", name));
+/** Planet minutes from a road to its first cars, the hexagons between cars, and how many they go each second. */
+const CARS_AFTER = 1.2;
+const CAR_SPACE = 4;
+const CAR_SPEED = 1.6;
 /** Buildings by stage, of which the first is number 4. See Life in life.rs. */
 const KINDS = ["town", "city", "metropolis", "future", "mega"] as const;
 const TINTS = text("models", "CAR").split(" ").map((color) => linear(new THREE.Color(color)));

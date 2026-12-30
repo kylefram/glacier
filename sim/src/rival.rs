@@ -1,17 +1,22 @@
 //! How a glacier that the computer plays decides where to go. It sees the planet as a player does and
 //! gives the same commands, so everything after that follows the same rules.
 
+use crate::pack::exact::{asin, sin_cos};
 use crate::params::food::{FRESH_SNOW, ICE, LIFE};
+use crate::params::game::{OVERPOWERS, YOUNG};
 use crate::params::rival::*;
 use crate::planet::Cover;
 use crate::tiles::TILE_WIDTH;
 use crate::{Game, Rng};
 use glam::Vec3;
 
+/// Weight of staying away from stronger glaciers, against the food on each hexagon.
+const FEAR: f32 = 0.5;
+
 /// Mass on a hexagon.
 fn food(game: &Game, tile: usize) -> f32 {
     let (planet, climate) = (&game.planet, &game.climate);
-    if planet.under_ice[tile] {
+    if planet.under_ice(tile) {
         return 0.0;
     }
     if planet.is_molten(climate, tile) {
@@ -20,7 +25,7 @@ fn food(game: &Game, tile: usize) -> f32 {
     let ground = match planet.cover(climate, tile) {
         Cover::Snow => FRESH_SNOW,
         Cover::IceSheet => ICE * planet.depth(tile).min(1.0),
-        Cover::DeepSnow => ICE * planet.drifts[tile].min(1.0),
+        Cover::DeepSnow => ICE * planet.drift(tile).min(1.0),
         _ => 0.0,
     };
     let stage = game.life.stage[tile] as usize;
@@ -43,7 +48,7 @@ pub fn choose(game: &Game, me: usize, aggression: f32, rng: &mut Rng) -> usize {
     let east = north.cross(g.pos);
     let pole = g.pos.y.signum();
     // Minutes home to the ice at a steady pace, with some to spare, against those until the heat.
-    let home = 1.4 * (0.93f32.asin() - g.pos.y.abs().asin()).max(0.0) / 0.24;
+    let home = 1.4 * (asin(0.93) - asin(g.pos.y.abs())).max(0.0) / 0.24;
     let hot_soon = heat > 0.5 && home * (0.5 + 0.5 * cool) > wait;
     let hot_now = game.climate.heat > 0.35 + 0.1 * hot && heat > 0.35;
     let retreat = home > 0.0 && (hot_soon || hot_now);
@@ -55,12 +60,12 @@ pub fn choose(game: &Game, me: usize, aggression: f32, rng: &mut Rng) -> usize {
         if i == me || other.has_melted() || away > hot.max(1.0) * WARY * TILE_WIDTH {
             continue;
         }
-        if other.mass > g.mass * BOLD {
+        if other.mass > g.mass * OVERPOWERS {
             let near = (1.0 - away / (WARY * TILE_WIDTH)).max(0.0);
             fear += (g.pos - other.pos) / away * near * cool;
-        } else if game.minute() > PEACE
+        } else if game.minute() > YOUNG
             && g.widths() as f32 >= HUNTS_AT * cool
-            && g.mass > other.mass * (1.0 + (BOLD - 1.0) * cool)
+            && g.mass > other.mass * (1.0 + (OVERPOWERS - 1.0) * cool)
             && away < prey.0
         {
             prey = (away, Some(other));
@@ -82,8 +87,8 @@ pub fn choose(game: &Game, me: usize, aggression: f32, rng: &mut Rng) -> usize {
     let rocks = rocks.map(|&(t, _)| (tiles.centres[t as usize].distance(g.pos), t as usize));
     let nearest = rocks.min_by(|a, b| a.0.total_cmp(&b.0));
     if let Some((away, rock)) = nearest
-        && away < hot * ROCKS * TILE_WIDTH
-        && game.minute() > PEACE
+        && away < 0.65 * hot * WARY * TILE_WIDTH
+        && game.minute() > YOUNG
         && !retreat
         && fear == Vec3::ZERO
         && !tiles.is_peak(rock)
@@ -96,7 +101,8 @@ pub fn choose(game: &Game, me: usize, aggression: f32, rng: &mut Rng) -> usize {
     let mut best = (f32::MIN, g.tile);
     for i in 0..20 {
         let angle = (i as f32 + rng.unit()) / 20.0 * std::f32::consts::TAU;
-        let way = east * angle.cos() + north * angle.sin();
+        let (sin, cos) = sin_cos(angle);
+        let way = east * cos + north * sin;
         // Behind lies its own body.
         if way.dot(g.heading) < -0.5 {
             continue;

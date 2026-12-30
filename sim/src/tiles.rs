@@ -2,17 +2,26 @@
 //! five triangles) is divided further and pushed out onto the unit sphere. `Grid` is the mesh
 //! of points that makes; `Tiles` is a coarse one read as hexagons, one around each point.
 
+use crate::Rng;
 use crate::glacier::Steer;
 pub use crate::params::tiles::*;
 use glam::{Mat3, Vec3};
-use std::collections::{HashMap, HashSet};
-use std::hash::{BuildHasherDefault, Hasher};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::hash::Hasher;
 use std::sync::OnceLock;
 
 pub const TILE_COUNT: usize = 30 * TILES_PER_SIDE.pow(2) + 2;
+/// Average distance between hexagon centres, times TILES_PER_SIDE. Follows from geometry.
+const SPACING: f32 = 0.6955;
 /// Average distance between neighbouring centres, in planet radii. Sizes, speeds and distances
 /// in the rules are multiples of this, so planets can have more hexagons without retuning.
 pub const TILE_WIDTH: f32 = SPACING / TILES_PER_SIDE as f32;
+
+/// No neighbour.
+const NONE: u32 = u32::MAX;
+/// In place of a neighbour: the tile itself.
+pub const SELF: u8 = 6;
 
 pub const STEERS: [Steer; 3] = [Steer::Left, Steer::Straight, Steer::Right];
 
@@ -173,10 +182,10 @@ impl Hasher for TileHasher {
 pub struct Tiles {
     pub grid: Grid,
     /// The tile at each point of `grid`.
-    pub tile_of: Vec<usize>,
+    pub tile_of: Vec<u32>,
     pub centres: Vec<Vec3>,
-    /// Neighbours of each tile, counter-clockwise seen from outside.
-    pub neighbours: Vec<Vec<usize>>,
+    /// See `ring`. Pentagons have only 5, and NONE after them.
+    neighbours: Vec<[u32; 6]>,
 }
 
 impl Tiles {
@@ -190,30 +199,31 @@ impl Tiles {
         let grid = Grid::new(TILES_PER_SIDE);
         let mut centres = Vec::new();
         let mut known = HashMap::new();
-        let tile_of: Vec<usize> = grid
+        let tile_of: Vec<u32> = grid
             .dirs
             .iter()
             .map(|dir| {
                 *known.entry(bits(*dir)).or_insert_with(|| {
                     centres.push(*dir);
-                    centres.len() - 1
+                    centres.len() as u32 - 1
                 })
             })
             .collect();
 
         // In a counter-clockwise triangle, going round any corner the other two follow in order.
-        let mut follows = vec![Vec::new(); centres.len()];
+        let mut follows = vec![Vec::with_capacity(6); centres.len()];
         for [a, b, c] in grid.triangles() {
             let [a, b, c] = [a, b, c].map(|i| tile_of[i]);
-            follows[a].push((b, c));
-            follows[b].push((c, a));
-            follows[c].push((a, b));
+            follows[a as usize].push((b, c));
+            follows[b as usize].push((c, a));
+            follows[c as usize].push((a, b));
         }
-        let ring = |pairs: Vec<(usize, usize)>| {
-            let mut ring = vec![pairs[0].0];
-            while ring.len() < pairs.len() {
-                let last = ring[ring.len() - 1];
-                ring.extend(pairs.iter().find(|p| p.0 == last).map(|p| p.1));
+        let ring = |pairs: Vec<(u32, u32)>| {
+            let mut ring = [NONE; 6];
+            ring[0] = pairs[0].0;
+            for i in 1..pairs.len() {
+                let next = pairs.iter().find(|p| p.0 == ring[i - 1]);
+                ring[i] = next.expect("a closed ring").1;
             }
             ring
         };
@@ -228,7 +238,7 @@ impl Tiles {
     /// The three tiles around any direction, each with its share. The shares add up to 1.
     pub fn around(&self, dir: Vec3) -> [(usize, f32); 3] {
         let points = self.grid.around(dir);
-        points.map(|(point, share)| (self.tile_of[point], share))
+        points.map(|(point, share)| (self.tile_of[point] as usize, share))
     }
 
     /// The tile that covers this direction.
@@ -240,41 +250,64 @@ impl Tiles {
 
     /// The tile that covers this direction, and every tile centred within `radius` of it.
     pub fn within(&self, dir: Vec3, radius: f32) -> Vec<usize> {
-        let mut found = vec![self.at(dir)];
-        let mut known: HashSet<usize, BuildHasherDefault<TileHasher>> = HashSet::default();
-        known.insert(found[0]);
-        let mut next = 0;
-        while next < found.len() {
-            for &tile in &self.neighbours[found[next]] {
-                if self.centres[tile].distance(dir) < radius && known.insert(tile) {
-                    found.push(tile);
-                }
-            }
-            next += 1;
+        thread_local! {
+            /// The search that last came to each tile, and how many there were. Much quicker than a set.
+            static KNOWN: RefCell<(Vec<u32>, u32)> = RefCell::new((vec![0; TILE_COUNT], 0));
         }
-        found
-    }
-
-    /// The tiles 0, 1, 2 and so on up to `steps` hexagons from a tile, ring by ring.
-    pub fn rings(&self, centre: usize, steps: usize) -> Vec<Vec<usize>> {
-        let mut rings = vec![vec![centre]];
-        for step in 0..steps {
-            let mut next = Vec::new();
-            for &tile in &rings[step] {
-                for &t in &self.neighbours[tile] {
-                    let known = rings[step.saturating_sub(1)..].iter().flatten();
-                    if !known.chain(&next).any(|&k| k == t) {
-                        next.push(t);
+        KNOWN.with_borrow_mut(|(known, search)| {
+            *search = search.wrapping_add(1);
+            let mut found = vec![self.at(dir)];
+            known[found[0]] = *search;
+            let (mut next, near) = (0, radius * radius);
+            while next < found.len() {
+                for tile in self.ring(found[next]) {
+                    if known[tile] != *search && self.centres[tile].distance_squared(dir) < near {
+                        known[tile] = *search;
+                        found.push(tile);
                     }
                 }
+                next += 1;
             }
-            rings.push(next);
+            found
+        })
+    }
+
+    /// The neighbours of a tile, counter-clockwise seen from outside.
+    pub fn ring(&self, tile: usize) -> impl ExactSizeIterator<Item = usize> + Clone + use<> {
+        let count = if self.is_peak(tile) { 5 } else { 6 };
+        self.neighbours[tile]
+            .into_iter()
+            .take(count)
+            .map(|t| t as usize)
+    }
+
+    /// One of its neighbours, by luck.
+    pub fn any_beside(&self, rng: &mut Rng, tile: usize) -> usize {
+        let count = self.ring(tile).len();
+        self.neighbours[tile][(rng.unit() * count as f32) as usize] as usize
+    }
+
+    /// The neighbour at a place in the ring, or the tile itself at SELF.
+    pub fn way(&self, tile: usize, place: u8) -> usize {
+        if place == SELF {
+            tile
+        } else {
+            self.neighbours[tile][place as usize] as usize
         }
-        rings
+    }
+
+    /// The place of a neighbour in the ring of a tile.
+    pub fn place(&self, tile: usize, next: usize) -> u8 {
+        let place = self.neighbours[tile].iter().position(|&t| t == next as u32);
+        place.expect("side by side") as u8
+    }
+
+    pub fn peaks(&self) -> impl Iterator<Item = usize> {
+        (0..TILE_COUNT).filter(|&t| self.is_peak(t))
     }
 
     pub fn is_peak(&self, tile: usize) -> bool {
-        self.neighbours[tile].len() == 5
+        self.neighbours[tile][5] == NONE
     }
 
     /// The middle of the edge between two neighbouring tiles.
@@ -284,18 +317,14 @@ impl Tiles {
 
     /// The tile reached by leaving `tile`, entered from `from`, in direction `steer`.
     pub fn exit(&self, from: usize, tile: usize, steer: Steer) -> usize {
-        let ring = &self.neighbours[tile];
-        let back = ring
-            .iter()
-            .position(|&t| t == from)
-            .expect("`from` is a neighbour");
+        let back = self.place(tile, from) as usize;
         // Counter-clockwise from behind: sharp right, right, straight, left, sharp left.
         let turn = match steer {
             Steer::Right => 2,
             Steer::Straight => 3,
             Steer::Left => 4,
         };
-        ring[(back + turn) % ring.len()]
+        self.neighbours[tile][(back + turn) % self.ring(tile).len()] as usize
     }
 
     /// The way out of `tile` that leads to `to`, if there is one.
@@ -318,19 +347,17 @@ mod tests {
     #[test]
     fn the_planet_is_hexagons_and_twelve_pentagons() {
         let tiles = Tiles::shared();
-        let count = |sides| tiles.neighbours.iter().filter(|n| n.len() == sides).count();
+        let rings = || (0..TILE_COUNT).map(|t| tiles.ring(t).collect::<Vec<_>>());
+        let count = |sides| rings().filter(|n| n.len() == sides).count();
         assert_eq!(
             (count(6), count(5), tiles.centres.len()),
             (TILE_COUNT - 12, 12, TILE_COUNT)
         );
         let mut total = 0.0;
         let mut links = 0.0;
-        for (tile, ring) in tiles.neighbours.iter().enumerate() {
+        for (tile, ring) in rings().enumerate() {
             for (i, &next) in ring.iter().enumerate() {
-                assert!(
-                    tiles.neighbours[next].contains(&tile),
-                    "links work both ways"
-                );
+                assert!(tiles.ring(next).any(|t| t == tile), "links work both ways");
                 let after = tiles.centres[ring[(i + 1) % ring.len()]];
                 let turn = tiles.centres[next].cross(after).dot(tiles.centres[tile]);
                 assert!(turn > 0.0, "neighbours run counter-clockwise");
@@ -345,7 +372,7 @@ mod tests {
     fn exits_lead_left_straight_and_right() {
         let tiles = Tiles::shared();
         for tile in (0..tiles.centres.len()).filter(|&t| !tiles.is_peak(t)) {
-            for &from in &tiles.neighbours[tile] {
+            for from in tiles.ring(tile) {
                 let here = tiles.centres[tile];
                 let flat = |t: usize| tiles.centres[t].reject_from_normalized(here).normalize();
                 let ahead = -flat(from);
@@ -404,19 +431,11 @@ mod tests {
     }
 
     #[test]
-    fn rings_close_around_a_tile() {
-        let tiles = Tiles::shared();
-        let centre = tiles.at(Vec3::new(0.3, 0.5, 0.8).normalize());
-        let sizes: Vec<usize> = tiles.rings(centre, 5).iter().map(Vec::len).collect();
-        assert_eq!(sizes, [1, 6, 12, 18, 24, 30]);
-    }
-
-    #[test]
     fn every_direction_belongs_to_the_nearest_tile() {
         let tiles = Tiles::shared();
         for (tile, &centre) in tiles.centres.iter().enumerate() {
             assert_eq!(tiles.at(centre), tile);
-            let ring = &tiles.neighbours[tile];
+            let ring: Vec<_> = tiles.ring(tile).collect();
             for (i, &a) in ring.iter().enumerate() {
                 let b = ring[(i + 1) % ring.len()];
                 let corner = (centre + tiles.centres[a] + tiles.centres[b]).normalize();

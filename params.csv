@@ -1,33 +1,23 @@
 section,name,type,value,meaning
-game,TICKS_PER_SECOND,u32,30,"The rules are written in game seconds, each cut into 30 ticks. One game second is a turn."
-game,REAL_SECONDS_PER_TICK,f32,0.08,"Planet seconds for each tick, so a turn takes 2.4 of them. Changing this upsets the balance; change PACE instead."
-game,KEEPS_NEAR,f32,0.75,Share of its width that a glacier keeps when it goes through a portal to a planet of the same galaxy.
-game,KEEPS_FAR,f32,0.25,The same to a planet of another galaxy.
-game,QUICK_TURNS,usize,2,A path longer than this gives way to the arrow keys. Turns up to this many ahead are kept.
 game,PACE,f32,5,How many times faster than real time a planet runs. Each world multiplies this. All planet minutes below pass this much faster.
-game,START_NEAR,f32,0.3,"How far from the pole the player may start, in planet radii."
 game,RIVALS,usize,12,How many glaciers the computer plays. Each world multiplies this.
-game,START_FAR,f32,0.75,"How far from a pole they may start, in planet radii."
-game,START_APART,f32,0.2,Least distance from any other glacier at the start.
 game,ARRIVALS,f32,0.008,"How likely new permafrost is to take the place of each rival that is gone, each cold turn. 0.008 is about 5 planet minutes."
+game,YOUNG,f32,12,"Planet minutes that a planet counts as young. Rifts and meteors are more frequent, and rivals leave each other alone."
+game,START,pair,0.3 0.75,"How far from a pole people and rivals set out at most, in planet radii."
+game,KEEPS,pair,0.75 0.25,"Share of its width that a glacier keeps through a portal, to a planet of the same galaxy and of another."
+game,OVERPOWERS,f32,1.6,"Head to head, a glacier this many times the mass of another absorbs it. Closer matches cost the lighter one its tail. Rivals hunt and fear by it too."
 game,BITE,f32,2,"The most mass that a glacier can cut off another, as a multiple of its own."
-game,OVERPOWERS,f32,1.6,"Head to head, a glacier this many times the mass of another absorbs it. Closer matches cost the lighter one its tail."
-game,GRACE,u32,90,"Ticks in which a glacier that has lost its tail that way cannot be hit there again, so that it can get away."
-game,ABSORBS,f32,0.5,Share of the mass of a tail that the glacier that cut it off gains. Absorbing a whole glacier adds its full width instead.
-game,CUT_WITHIN,f32,2.1,"Picking a hexagon this close to the path, in hexagons, cuts the path back to there instead of leading it on."
-game,SWEEP_EVERY,u32,3,Ticks between clearing the ground around the head.
 tiles,TILES_PER_SIDE,usize,128,"Tiles along each side of a base triangle: 30 n² + 2 tiles, always 12 of them pentagons."
-tiles,SPACING,f32,0.6955,"Average distance between hexagon centres, times TILES_PER_SIDE. Follows from geometry: do not tune."
 galaxy,GOLDEN,text,#ffd24a 1 1 1,"A steady golden sun. Its colour, then how long it lives, how far the heat swings and how long each swing takes, as multiples of the numbers under climate."
 galaxy,BLUE,text,#8fc8ff 0.65 1.2 0.8,"A fierce blue sun, which burns out early. The same columns."
 galaxy,RED,text,#ff7a5c 1.6 0.85 1.25,"A calm red sun, which lasts longest. The same columns."
 world,HEARTH,text,GOLDEN 1 1 0 1 1 0 20 0.3,"A gentle planet to begin on. Its galaxy, then multiples of the normal play speed and number of rivals, how much warmer it is than normal, multiples of the volcanoes and meteors, and the levels of its lowest ground (0 or more) and of its highest. The further apart these are the faster everything wears down. Magma can still build above the highest. Last, how aggressive its rivals are, from 0 to 1."
 world,WARREN,text,GOLDEN 1.5 1.75 0 0.7 1 0 20 0.6,"A crowded, quick planet. The same columns."
-world,FORGE,text,GOLDEN 1 0.75 0.03 2 1 0 45 0.5,"A warm planet of volcanoes. The same columns."
+world,FORGE,text,GOLDEN 1 0.75 0.03 2 1 0 45 0.5,A warm planet of volcanoes. The same columns.
 world,HUSH,text,GOLDEN 0.5 0.35 -0.03 0.5 0.5 0 20 0.2,"A slow, cold and lonely planet. The same columns."
-world,SPARK,text,BLUE 2 1 0 1 2 0 20 0.6,"A planet that races by. The same columns."
-world,ANVIL,text,BLUE 1.5 0.75 0.05 2 5 0 30 0.5,"A hot planet under constant meteors. The same columns."
-world,TALON,text,BLUE 1.5 2 -0.02 0.7 1 0 20 0.9,"A planet full of rivals. The same columns."
+world,SPARK,text,BLUE 2 1 0 1 2 0 20 0.6,A planet that races by. The same columns.
+world,ANVIL,text,BLUE 1.5 0.75 0.05 2 5 0 30 0.5,A hot planet under constant meteors. The same columns.
+world,TALON,text,BLUE 1.5 2 -0.02 0.7 1 0 20 0.9,A planet full of rivals. The same columns.
 world,DRIFT,text,RED 0.5 1 -0.03 1 0.5 0 60 0.4,"A slow, cold planet for long games. The same columns."
 world,EMBER,text,RED 1 1.25 0.04 1.6 1.5 0 20 0.6,"A warm, restless planet. The same columns."
 world,ELDER,text,RED 0.25 1.75 0 1 1 0 40 0.7,"The slowest planet, shared with many. The same columns."
@@ -35,191 +25,79 @@ climate,LIFE,f32,200,"How many planet minutes a sun lasts, give or take a twenti
 climate,COLD_START,f32,3.5,"Planet minutes of cold at the very start, so that a new glacier can move and grow."
 climate,GAP,pair,2 4,Planet minutes from one turning point of the heat to the next.
 climate,MILD_CHANCE,f32,0.33,How many turning points are mild rather than cold or hot.
-climate,COLD_HEAT,pair,0.05 0.2,Heat at a cold turning point.
-climate,MILD_HEAT,pair,0.38 0.52,Heat at a mild turning point.
-climate,HOT_HEAT,pair,0.6 0.73,Heat at a hot turning point.
-climate,SWELLING,f32,0.97,Share of its life after which the sun swells and burns the planet.
-climate,THAW,f32,0.35,"Above this heat glaciers slow down and melt, and rivers run."
-climate,HOT,f32,0.65,"Above this heat rivers boil away, and seas dry up into deserts."
-climate,STANDSTILL,f32,0.75,At this heat glaciers are slowest and melt fastest.
+climate,HEATS,list,0.05 0.2 0.38 0.52 0.6 0.73,"Least and most heat at a cold turning point, a mild one and a hot one."
+climate,FREEZES,f32,0.35,The one freezing point. On the ground water and snow turn to ice below it. Glaciers melt and slow down once the planet is warmer.
+climate,BOILS,f32,0.8,"The one boiling point. On the ground rivers boil away above it, seas dry up and life dies back to desert. Glaciers melt fastest and go slowest once the planet is that hot."
 planet,LEVELS,f32,20,Levels between the lowest and the highest ground of a normal planet. Each world has its own. Neighbouring hexagons are never more than one level apart.
 planet,LEVEL_HEIGHT,f32,0.0053,Height of a level in planet radii: about a hexagon's width.
 planet,LAND_SCALE,f64,1.8,How finely continents vary. Higher means smaller ones.
 planet,HILLS,pair,7 0.35,"Hills: how closely they lie, and how high they are beside continents."
 planet,POLE_HEIGHT,f64,1.6,How far the land falls from the poles to the equator.
 planet,BASINS,usize,12,Hollows that rivers run down to and seas fill.
-planet,TROPICS,f32,0.55,"Basins lie this near the equator, as the sine of the latitude."
-planet,BASIN_APART,f32,0.45,"Least distance between basins, in planet radii."
-planet,BASIN_SLOPE,f32,0.12,"How steeply the sides of a basin may rise from its bottom, in levels for each hexagon."
-planet,POLE_COLD,f32,0.44,How much colder the poles are than the equator.
+planet,POLE_COLD,f32,0.44,"How much colder the poles are than the equator. Half of it is above the heat of the planet, and half below."
 planet,ALTITUDE_COLD,f32,0.01,How much colder each level of altitude is.
 planet,WEATHER,f32,0.06,"How much warmth differs from place to place, which gives snow ragged edges."
-planet,FREEZING,f32,0.12,"Ground colder than this is under snow, and its water is ice."
-planet,FLOOD_MOST,usize,900,The most hexagons the sea can take in one turn.
-planet,WATER_MOVES,f32,0.15,"The most that the water one sees rises or falls each turn, in levels."
-planet,SHORE,f32,0.1,Water only takes land that lies this many levels below it.
-planet,ICE_DAM,f32,3,Freezing water only floods land once it stands this many levels above it.
-planet,DEEP,f32,1.5,Water deeper than this is drawn darker.
 planet,RIVER_LASTS,f32,1.2,Planet minutes that a river bed stays wet after water last ran down it.
-planet,DRYING,f32,0.3,"How fast the sea dries above HOT, in levels each turn for each unit of heat."
+planet,DAMP_LASTS,f32,4,"Planet minutes that land stays damp once the water has gone, and that a dry river bed still freezes over."
+planet,DAMP_REACH,u8,14,"Life can grow this many hexagons from water in the best soil, and fewer in most."
+planet,DRYING,f32,0.3,"How fast a sea dries where it boils, in levels each turn for each unit of heat above that."
 planet,SNOWFALL,f32,0.03,Share of the water in the air that falls as deep snow each turn while the planet is cold.
-planet,SNOW_NEAR,f32,0.88,"Deep snow falls this near the poles or nearer, as the sine of the latitude."
-planet,SNOW_DRIFTS,usize,12,How many drifts of deep snow fall each turn.
-planet,DRIFT,f32,4,Radius of a drift in hexagons.
-planet,FIRST_DRIFTS,usize,150,Drifts of deep snow that lie there from the start.
-planet,FIRST_WATER,f64,15,Water in each of those.
-planet,FIRST_NEAR,f32,0.72,"They lie this near the poles or nearer, as the sine of the latitude."
-planet,HOLLOW,f32,3,"Hollows deeper than this, closed off by new mountains, hold water of their own."
-planet,DRAIN_EVERY,u32,12,Turns between finding new ways down for water while mountains rise.
-planet,RIFTS,usize,12,The most rifts open at once.
-planet,RIFT_OPENS,f32,0.055,How likely another is to open each turn while the planet is young.
-planet,RIFT_YOUNG,f32,12,Planet minutes that the planet counts as young for this.
-planet,RIFT_LATER,f32,0.012,"How likely one is to open each turn after that, about one every 3 or 4 planet minutes."
-planet,RIFT_WAKES,f32,0.5,"How likely it then is to be an old rift that wakes, which makes its range a volcano again."
-planet,WAKES_FOR,f32,0.4,"How long it is awake, as a share of the first time."
-planet,RIFT_APART,f32,0.14,"Least distance from where any earlier one began, in planet radii."
-planet,RIFT_STRAIGHT,f32,0.8,A rift only bends toward ground that is lower by this many levels.
+planet,FIRST_SNOW,usize,150,Drifts of deep snow that lie there from the start.
+planet,RIVER_ICE,f32,1,"Water in the ice sheet on each hexagon where a river froze, in levels. This is how a planet gains water as it ages."
+planet,SEA_MOST,f32,0.5,Share of the planet under water at which no new water comes from snow and frozen rivers any more. It gets less all the way there.
+planet,RIFT_OPENS,pair,0.055 0.012,"How likely a rift is to open each turn, on a young planet and later."
 planet,RIFT_REACH,pair,110 230,"How far a rift runs each way from where it began, in hexagons."
-planet,SPUR,pair,4 16,"Lesser cracks branch off a rift, this many hexagons long."
-planet,SPUR_EVERY,pair,4 10,This many hexagons apart.
 planet,RIFT_LASTS,pair,5 9,Planet minutes that magma wells up along it.
 planet,RIFT_FLOW,f32,0.3,"Levels of magma that well up each turn, for each hexagon of its length and that of its branches."
-planet,CARRIES,pair,0.5 4,"Magma runs on where the next hexagon is lower by more than this many levels, and sets otherwise. It differs from place to place, which makes slopes jagged."
 planet,GLOWS,f32,0.15,Planet minutes that magma glows before it sets.
 planet,RIVER_CUTS,f32,0.05,"How much a river wears down its bed each turn, in levels, never below the next hexagon downhill."
-planet,BANKS,pair,1.5 4,"Land beside a river crumbles until it stands no more than this many levels above it: soil, and rock."
-planet,SOIL,f32,2,"Where anything has grown the ground is soft down to this many levels. Below that, and everywhere else, it is rock."
-planet,SOFT,f32,0.5,"How deep glaciers cut soil, as a share of how deep they cut rock."
-planet,SOFT_REACH,f32,6,"How far beyond the ice or the water soil wears down too, in hexagons, and less the farther away. Rock only does right beside a glacier."
 planet,WASH,f32,0.015,"How much soil beside rivers and seas wears down each time damp land is worked out, in levels."
+planet,SOFT_REACH,f32,6,"How far beyond the ice or the water soil wears down too, in hexagons, and less the farther away. Rock only does right beside a glacier."
 planet,ICE_CUTS,f32,2,"How deep a glacier 1 wide cuts as it passes, in levels. One 4 wide cuts twice as deep, one 9 wide three times."
-planet,CLIMBS,f32,0.25,"The steepest a glacier climbs, in levels for each hexagon. It cuts its way into anything steeper."
-planet,DIGS,f32,0.3,Share of what stands in its way that a glacier cuts off each time it clears the ground around its head.
-planet,ICE_LASTS,u32,100,"Turns that deep snow and ice on land take to thaw once it is warm there. They turn into water, which runs off."
-planet,RIVER_ICE,f32,1,"Water in the ice sheet on each hexagon where a river froze, in levels. This is how a planet gains water as it ages."
-planet,SEA_MOST,f32,0.5,"Share of the planet under water at which no new water comes from snow and frozen rivers any more. It gets less all the way there."
-planet,SEEPS,f32,0.01,Share of the water in the seas that seeps into the ground each turn while they cover more than that.
-planet,BED_LASTS,f32,4,Planet minutes after water last ran there in which a river bed still freezes over.
-planet,DIVOT,f32,1,"Ground that rivers, ice or meteors have lowered by this many levels gathers snow, which melts into water."
-planet,DIVOT_WATER,f32,0.1,"Water in that snow on each hexagon, for each level it was lowered."
-planet,METEORS,f32,0.006,How likely a meteor is to strike each turn: one every 7 planet minutes or so once the planet has calmed down.
-planet,METEORS_EARLY,f32,5,How many times more often they strike when the planet is new.
-planet,METEORS_CALM,f32,40,Planet minutes until that has faded away.
-planet,METEORS_NEAR,f32,0.5,Share of them that come down within METEORS_SIGHT of the glacier. The rest can strike anywhere.
-planet,METEORS_SIGHT,f32,0.4,In planet radii.
+planet,METEORS,pair,0.03 0.006,"How likely a meteor is to strike each turn, on a new planet and once it has calmed down."
 planet,CRATER,pair,5 24,Radius of the smallest and largest craters in hexagons. Large ones are much rarer.
-planet,CRATER_DEPTH,f32,0.4,"Depth of a crater in levels, for each hexagon of its radius."
-planet,CRATER_RIM,f32,0.35,"Height of its rim, as a share of its depth."
-planet,DAMP_REACH,u8,14,"Life can grow this many hexagons from water in the best soil, and fewer in most."
-planet,DAMP_EVERY,u32,3,Turns between working out which land is damp and looking at each living hexagon.
-planet,DAMP_LASTS,f32,4,Planet minutes that land stays damp once the water has gone.
-life,SPROUTS,f32,0.004,How likely damp bare ground is to sprout grass by itself each time it is looked at.
-life,SPREADS,f32,0.25,"How likely it is to, for each living neighbour."
+life,SPREADS,f32,0.25,"How likely damp bare ground is to sprout grass each time it is looked at, for each living neighbour."
 life,GROWS,list,0.12 0.09 0.15,"How likely grass, forest and farms are to reach the next stage each time they are looked at."
-life,NEEDS,list,4 5 5,"Living neighbours, at least as far along, that each of those steps needs."
-life,FARMLAND,f32,-0.02,Forest is cleared for farms only where the weather is at least this mild.
 life,CITY_SITES,f32,0.025,Share of hexagons on which a town can begin.
-life,GREEN,pair,0.2 0.58,"Between these warmths life spreads over dry land too, as grass and forest. Farms and cities need water near."
-life,CREEPS,f32,0.6,How likely life then is to take a hexagon beside it each time it is looked at.
-life,SEEDS,f32,0.006,How likely it then is to send a seed further.
-life,SEEDS_REACH,f32,25,"How far the wind carries seeds at most, in hexagons."
-life,SCORCHING,f32,0.6,Dry land warmer than this turns to desert.
-life,DIES,f32,0.2,How likely life is to die back one stage each time it is looked at on scorching dry land.
-life,RECOVERS,f32,0.08,How likely desert is to become fertile again each time it is looked at while damp.
-rival,AGGRESSION_VARIES,f32,0.25,"How far each rival may be from the aggression of its world, up or down. The other numbers here are for a rival at 0.5."
-rival,THINKS_EVERY,u32,25,Ticks between choices.
-rival,FORESIGHT,usize,45,"The longest path a rival picks at once, in hexagons."
-rival,WARY,f32,70,"How far off rivals notice other glaciers, in hexagons."
-rival,HUNTS_AT,f32,6,"Rivals this many hexagons wide hunt weaker glaciers. Until then they only cut others by chance."
-rival,BOLD,f32,1.6,How many times the mass of another makes a glacier hunt it or be feared.
-rival,ROCKS,f32,45,"How far off rivals go for a meteorite, in hexagons."
-rival,PEACE,f32,12,"Planet minutes before rivals hunt or race for meteorites, so that the planet is the first enemy."
-rival,FEAR,f32,0.5,"Weight of staying away from stronger glaciers, against the food on each hexagon."
+rival,WARY,f32,70,"How far off rivals notice other glaciers and meteorites, in hexagons."
+rival,HUNTS_AT,f32,6,Rivals this many hexagons wide hunt weaker glaciers. Until then they only cut others by chance.
 food,FRESH_SNOW,f32,0.045,Mass from each hexagon of fresh snow. It lies wherever it is cold and falls anew each cold spell.
 food,SNOW_WATER,f32,2,"Water in each hexagon of fresh snow, in hexagons one level deep. This is where all water comes from."
 food,ICE,f32,0.35,Mass from each hexagon of ice sheet or deep snow that holds water a level deep or more.
 food,FAST,f32,1.7,How many times faster a glacier goes after taking one kind of meteorite.
-food,FAST_LASTS,f32,0.15,"Planet minutes that this lasts, for each hexagon of the radius of the crater."
-food,WIDENS,pair,1 0.08,"Hexagons of width from the other kind: from any, and more for each hexagon of the radius of the crater."
 food,FILLING,f32,60,"Width in hexagons at which a glacier gains only half of what it eats. At twice that it is a fifth, so none can swallow a planet."
-food,METEORITE,f32,1.2,"Mass from the rock a meteor leaves behind, for each hexagon of the radius of its crater."
 food,HERD,f32,1.5,Mass from each herd of animals.
 food,LIFE,list,0.05 0.12 0.28 5 6 8 12 1.5,"Mass from each hexagon of grass, forest, farm, town, city, metropolis, city of the future and mega-city. The last yields little, as its heat burns the ice."
-glacier,START_MASS,f32,1,Mass of the permafrost that sets out.
-glacier,START_LENGTH,f32,3,"Length of the permafrost that sets out, in hexagons."
 glacier,TOP_SPEED,f32,2,"Speed in the cold, in hexagons a game second."
 glacier,HEFT,f32,0.08,How much width slows a glacier: one 10 wide goes at 83% of the speed of one 1 wide.
 glacier,CREEP,f32,0.35,"Share of its speed that a glacier keeps in the greatest heat, so that it can still reach food."
-glacier,NECK,f32,3,"The body this near behind the head cannot be cut, as a multiple of half its width."
-glacier,HEAD,f32,0.05,"The front share of the length that counts as the head when glaciers meet, or the triangle and half as much again if that is longer."
-glacier,CUT_LOSS,f32,0.5,Share of the mass in a tail that is lost when it is cut off. The rest stays with the head.
-glacier,DEAD_LASTS,f32,1.5,Planet minutes that a tail cut off in the cold takes to thaw. In heat it goes up to 3 times as fast.
-glacier,BODY_SHUN,f32,20,How many hexagons a rival's route goes out of its way to avoid one under ice.
 glacier,CLIMB_EFFECT,f32,0.5,How much each level of a climb slows a glacier.
-glacier,MAGMA_SHUN,f32,12,How many hexagons a rival's route goes out of its way to avoid one of magma.
-glacier,MAGMA_BURNS,f32,0.25,Mass lost on each hexagon of magma that the head crosses.
 glacier,SEA_SPEED,f32,0.5,Speed kept in open water.
-glacier,RESPONSE,f32,3,"How quickly the speed settles on its new value, per second."
-glacier,TRAIL_SPACING,f32,0.115,Distance between remembered points along the body. In hexagon widths.
-glacier,WIDER_AT,f32,5,Mass at which a glacier becomes 2 hexagons wide.
-glacier,WIDER_CURVE,f32,1.7,"How much harder each further hexagon of width is. 3 wide takes WIDER_AT times 2 to this power, 4 wide times 3 to it, and so on without limit."
-glacier,MELTS,f32,0.055,Share of its mass a glacier loses each turn at that heat.
-glacier,MELTS_LEAST,f32,1.2,"Mass it loses besides, whatever its size, so that small ones can melt away."
-glacier,POLE_SHELTER,f32,0.95,Share of the melting that the poles spare a glacier.
-glacier,LEAST,f32,0.5,"With less mass than this, nothing is left."
-glacier,TAIL_MELTS,f32,2,"Hexagons that melt off the tail each turn at the heat where it is slowest, however short it is."
-glacier,TAIL_SHARE,f32,0.03,"Share of the length that melts off besides, so that ice far from the head goes fastest."
-glacier,TAIL_LEAST,f32,4,"The tail melts back no further than this, as a multiple of the width."
+glacier,WIDER,pair,5 1.7,"Mass at which a glacier becomes 2 hexagons wide, and how much harder each further one is: 3 wide takes that times 2 to this power, 4 wide times 3 to it, and so on without limit."
+glacier,MELTS,pair,0.065 1.45,"What a glacier loses each turn at the greatest heat, and less near the poles: a share of its mass, and as much besides whatever its size."
+glacier,TAIL_MELTS,pair,0.03 2,"What melts off the far end of the body each turn at that heat: a share of its length, and as many hexagons besides."
+glacier,CUT_LOSS,f32,0.5,Share of the mass in a tail that is lost when it is cut off. A glacier that cut it off gains half of that.
+glacier,DEAD_LASTS,f32,1.5,Planet minutes that a tail cut off in the cold takes to thaw. In heat it goes up to 3 times as fast.
+glacier,MAGMA_BURNS,f32,0.25,Mass lost on each hexagon of magma that the head crosses.
 glacier,SPRINGS,f32,12,The most rivers that spring from a glacier.
-glacier,SPRING_APART,f32,6,Least distance between them in hexagons.
-glacier,SPRINGS_FROM,f32,0.1,"They spring at least this far behind the head, as a share of the length."
-glacier,SEARCH_LIMIT,usize,1500000,Places to look at before giving up on finding a route.
 town,APART,f32,13,"Least distance between two towns, in hexagons."
-town,MOST,usize,260,The most towns at once.
-town,GROWTH,f32,1,People that a town gains each time it is looked at if all the land around is farms and town.
-town,FIELDS,f32,5,"How far beyond its edge a town farms, in hexagons."
 town,PEOPLE,list,0 12 50 100 125,"People that it takes to be a town, a city, a metropolis, a city of the future and a mega-city."
 town,FOOTPRINT,list,0 1.1 2.2 4.2 4.2,"How far each of those reaches from its middle, in hexagons. Magma takes them further, and a mega-city has no fixed shape."
-town,FED,usize,60,The most hexagons that magma adds to a city before it is a mega-city.
-town,FEEDS,f32,0.5,People that each of those brings.
 town,FORGES,f32,2.5,"How often each hexagon of a mega-city tries to pour magma onto the land beside it, each time it is looked at. The magma sets into more city."
 town,PORTAL_FROM,usize,500,Hexagons that a mega-city must have spread to for the end of it to open a portal.
 town,MEGA_MOST,usize,6000,The most hexagons that one mega-city spreads to by itself.
-town,ROAD_REACH,f32,45,"Roads join towns no farther apart than this, in hexagons."
-town,ROADS_EACH,usize,3,Each town builds roads to this many of its neighbours.
-town,ROAD_CLIMB,f32,3,How many hexagons a road goes out of its way to avoid a slope of one level.
-town,ROAD_SEARCH,usize,5000,Hexagons to look at before giving up on a road.
-town,HERDS,usize,260,The most herds of animals at once.
 town,HERD_SPACE,usize,150,Living hexagons that it takes for each herd.
-town,ROAMS,f32,0.35,How likely a herd is to move on each time it is looked at.
-view,TUNED_WIDTH,f32,0.029,Hexagon width that the camera was tuned for. Everything scales with it.
-view,APPARENT_RADIUS,f32,20,"How much larger than life the planet looks from close by, at that width."
-view,FURTHEST,f32,6,"Furthest view, where the whole globe shows."
-view,OUT_SMALL,f32,3,How many times further than the usual view a glacier 1 wide can look from.
 view,LOW,pair,0.9 0.1,"How low the camera stands behind a glacier 1 wide, for a fight, and behind one GLOBE_AT wide, for an overview: 0 looks down on the land, and 1 along the ground."
 view,ANGLE,pair,80 50,"Degrees that the view spans from top to bottom, for the same two."
-view,DRIFTS_OUT,f32,0.15,"How quickly the view drifts out to its limit once the glacier has grown a width, per second."
 view,GLOBE_AT,f32,30,Width in hexagons from which a glacier can look at the whole globe. In between the limit rises evenly.
-view,MAP_ZOOM,f32,10,How much further out the map starts than the view behind the glacier.
-view,LOOKS_AHEAD,f32,7,The camera faces the point on the path this many hexagons ahead.
-view,TURNS,f32,1.6,"How quickly the camera turns to face it, per second."
-view,DRAG,f32,5,"Pointer travel, in pixels, that turns a click into a drag."
-view,STRIKE,f32,2.5,Seconds that the flash of a meteor lasts.
-view,FLOAT,f32,2,Seconds that a number or sign rising from the ground lasts.
-view,FLOAT_FROM,f32,0.04,Gains rise from the head as a number each time they add up to this share of the mass.
-view,RIVALS_DRAWN,usize,5,"The most rivals drawn at once, nearest first."
 view,RIVAL,text,#c3aef0,Tint of their ice.
 view,STRONGER,text,#ff5a3c,Sign over a rival that can absorb the player.
 view,WEAKER,text,#6fe08a,Sign over one that the player can absorb.
 view,RELIEF,f32,0.55,"Heights are drawn at this share of life size, so mountains do not hide all that is behind them."
-view,CARS_AFTER,f32,1.2,Planet minutes until cars drive on a new road.
-view,CAR_SPACE,f32,4,Hexagons of road for each car.
-view,CAR_SPEED,f32,1.6,Hexagons that a car drives each real second.
 view,PATH,text,#f0409a,"Unlike any ground, so that it shows in every climate."
 view,MOST_BUILDINGS,f32,900,"The most of each kind of building, animal, road and car drawn at once."
 view,ICE_DRAWN,usize,14000,"The most hexagons of ice drawn at once, nearest first."
 view,DEAD,text,#9fd0ea,Tint of tails that were cut off.
-view,SNAPSHOT_EVERY,f32,60,"Seconds between saving the whole game, so that opening it again is quick."
 models,TOWN,text,#f4ead6 #c4553d #e6d3ad,Colours of the walls and roofs of a town.
 models,METROPOLIS,text,#8fa6bd #5a7391 #b9c8d6 #3f5068,"Colours of the towers of a metropolis, in turn."
 models,FUTURE,text,#dff3ff #19c3d6 #8a6cff #5fa8d8,"Colours of a city of the future, in turn."

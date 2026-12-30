@@ -3,13 +3,30 @@
 //! there a town, which `town.rs` takes further. Cold only holds it up. Floods and desert kill it.
 
 use crate::Rng;
-use crate::climate::Climate;
+use crate::climate::{BOILS, Climate, FREEZES};
 use crate::params::life::*;
-use crate::planet::{Cover, DAMP_EVERY, FREEZING, Planet};
+use crate::planet::{Cover, Planet};
 use crate::tiles::{TILE_COUNT, TILE_WIDTH};
 use crate::town::People;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
+
+/// Turns in which every hexagon and town is looked at once.
+pub const LOOKS_EVERY: u32 = 3;
+/// How likely damp bare ground is to sprout grass by itself.
+const SPROUTS: f32 = 0.004;
+/// Living neighbours, at least as far along, that grass, forest and farms need to reach the next stage.
+const NEEDS: [usize; 3] = [4, 5, 5];
+/// Forest is cleared for farms only where the weather is at least this mild.
+const FARMLAND: f32 = -0.02;
+/// How likely life is to take a hexagon beside it in good weather, and to send a seed further, this many
+/// hexagons at most.
+const CREEPS: f32 = 0.6;
+const SEEDS: f32 = 0.006;
+const SEEDS_REACH: f32 = 25.0;
+/// How likely life is to die back one stage on scorching dry land, and desert to become fertile again.
+const DIES: f32 = 0.2;
+const RECOVERS: f32 = 0.08;
 
 pub const BARE: u8 = 0;
 pub const GRASS: u8 = 1;
@@ -23,10 +40,7 @@ pub struct Life {
     /// future and mega-city.
     pub stage: Vec<u8>,
     /// The town that each built hexagon belongs to, or did.
-    pub owner: Vec<u32>,
-    /// Hexagons that have lived. Some may have died since the last look.
-    alive: Vec<u32>,
-    listed: Vec<bool>,
+    pub owner: Vec<u16>,
     pub people: People,
 }
 
@@ -35,8 +49,6 @@ impl Default for Life {
         Self {
             stage: vec![BARE; TILE_COUNT],
             owner: vec![0; TILE_COUNT],
-            alive: Vec::new(),
-            listed: vec![false; TILE_COUNT],
             people: People::default(),
         }
     }
@@ -45,8 +57,8 @@ impl Default for Life {
 /// Whether a town can ever begin here. Always the same for a hexagon, and never two side by side.
 fn is_site(planet: &Planet, tile: usize) -> bool {
     let luck = |t: usize| (t as u32).wrapping_mul(0x9E37_79B9) as f32 / u32::MAX as f32;
-    let ring = planet.tiles.neighbours[tile].iter();
-    luck(tile) < CITY_SITES && ring.into_iter().all(|&t| luck(t) > luck(tile))
+    let mut ring = planet.tiles.ring(tile);
+    luck(tile) < CITY_SITES && ring.all(|t| luck(t) > luck(tile))
 }
 
 impl Life {
@@ -70,26 +82,12 @@ impl Life {
     }
 
     pub fn count(&self, stage: u8) -> usize {
-        let there = |&&t: &&u32| self.stage[t as usize] == stage;
-        self.alive.iter().filter(there).count()
-    }
-
-    /// Hexagons that have lived since the last look.
-    pub fn living(&self) -> &[u32] {
-        &self.alive
+        self.stage.iter().filter(|&&s| s == stage).count()
     }
 
     fn sprout(&mut self, planet: &mut Planet, tile: usize) {
-        planet.soil[tile] = true;
-        self.build(tile, GRASS);
-    }
-
-    /// Puts a hexagon at a stage, whatever was there.
-    pub fn build(&mut self, tile: usize, stage: u8) {
-        self.stage[tile] = stage;
-        if !std::mem::replace(&mut self.listed[tile], true) {
-            self.alive.push(tile as u32);
-        }
+        planet.soil.set(tile, true);
+        self.stage[tile] = GRASS;
     }
 
     /// Whether grass can take hold here. Desert must first become fertile again.
@@ -98,62 +96,60 @@ impl Life {
         if self.stage[tile] > BARE
             || planet.is_sea(tile)
             || planet.is_molten(climate, tile)
-            || planet.under_ice[tile]
+            || planet.under_ice(tile)
             || planet.tiles.is_peak(tile)
-            || !(FREEZING..SCORCHING).contains(&warmth)
+            || !(FREEZES..BOILS).contains(&warmth)
         {
             return false;
         }
-        if planet.desert[tile] {
-            planet.desert[tile] = rng.unit() > RECOVERS;
+        if planet.desert.get(tile) {
+            planet.desert.set(tile, rng.unit() > RECOVERS);
         }
-        !planet.desert[tile]
+        !planet.desert.get(tile)
     }
 
     /// Looks at the hexagons that are damp or alive, a share of them each turn: `phase` counts to
-    /// DAMP_EVERY.
+    /// LOOKS_EVERY.
     pub fn grow(&mut self, rng: &mut Rng, climate: &Climate, planet: &mut Planet, phase: u32) {
-        for i in (phase as usize..planet.damp.len()).step_by(DAMP_EVERY as usize) {
-            let tile = planet.damp[i] as usize;
-            if !self.takes(rng, climate, planet, tile) {
+        let looks = || (phase as usize..TILE_COUNT).step_by(LOOKS_EVERY as usize);
+        for tile in looks() {
+            if !planet.has_water(tile) || !self.takes(rng, climate, planet, tile) {
                 continue;
             }
-            let ring = planet.tiles.neighbours[tile].iter();
-            let alive = ring.filter(|&&t| self.stage[t] > BARE).count();
+            let ring = planet.tiles.ring(tile);
+            let alive = ring.filter(|&t| self.stage[t] > BARE).count();
             if rng.unit() < SPROUTS + SPREADS * alive as f32 {
                 self.sprout(planet, tile);
             }
         }
 
-        for i in (phase as usize..self.alive.len()).step_by(DAMP_EVERY as usize) {
-            let tile = self.alive[i] as usize;
+        for tile in looks() {
             let stage = self.stage[tile];
-            let warmth = planet.warmth(climate, tile);
-            if stage == BARE || warmth < FREEZING {
+            if stage == BARE || planet.is_cold(climate, tile) {
                 continue;
             }
             let damp = planet.is_damp(climate, tile);
-            let green = (GREEN.0..GREEN.1).contains(&warmth);
-            if green {
+            let boils = planet.is_boiling(climate, tile);
+            if !boils {
                 self.spread(rng, climate, planet, tile);
             }
-            if stage < MEGA && !damp && warmth > SCORCHING && rng.unit() < DIES {
+            if stage < MEGA && !damp && boils && rng.unit() < DIES {
                 // Buildings are left to the sand all at once.
                 self.stage[tile] = if stage > FARM { BARE } else { stage - 1 };
-                planet.desert[tile] = self.stage[tile] == BARE;
+                planet.desert.set(tile, self.stage[tile] == BARE);
             }
-            let grows = damp || (green && stage == GRASS);
+            let grows = damp || (!boils && stage == GRASS);
             if !grows || stage > FARM || rng.unit() > GROWS[stage as usize - 1] {
                 continue;
             }
-            let ring = planet.tiles.neighbours[tile].iter();
-            let along = ring.filter(|&&t| self.stage[t] >= stage).count();
+            let ring = planet.tiles.ring(tile);
+            let along = ring.filter(|&t| self.stage[t] >= stage).count();
             let suits = match stage {
                 1 => true,
-                2 => planet.mildness[tile] - self.latitude_cold(planet, tile) > FARMLAND,
+                2 => planet.weather(tile) > FARMLAND,
                 _ => is_site(planet, tile) && self.people.has_room(planet, tile),
             };
-            if suits && along as f32 >= NEEDS[stage as usize - 1] {
+            if suits && along >= NEEDS[stage as usize - 1] {
                 self.stage[tile] += 1;
                 if stage == FARM {
                     self.people.found(tile);
@@ -161,19 +157,11 @@ impl Life {
             }
         }
         self.live(rng, climate, planet, phase);
-        if phase == 0 {
-            let (stage, listed) = (&self.stage, &mut self.listed);
-            self.alive.retain(|&t| {
-                listed[t as usize] = stage[t as usize] > BARE;
-                listed[t as usize]
-            });
-        }
     }
 
     /// In good weather life needs no water near: it creeps on, and the wind carries its seeds.
     fn spread(&mut self, rng: &mut Rng, climate: &Climate, planet: &mut Planet, tile: usize) {
-        let ring = &planet.tiles.neighbours[tile];
-        let beside = ring[(rng.unit() * ring.len() as f32) as usize];
+        let beside = planet.tiles.any_beside(rng, tile);
         if self.stage[beside] == BARE
             && rng.unit() < CREEPS
             && self.takes(rng, climate, planet, beside)
@@ -191,18 +179,12 @@ impl Life {
             }
         }
     }
-
-    /// What latitude alone takes from the mildness, so that only the weather decides on farms.
-    fn latitude_cold(&self, planet: &Planet, tile: usize) -> f32 {
-        let y = planet.tiles.centres[tile].y;
-        -crate::planet::POLE_COLD * y * y - planet.chill() * planet.heights[tile]
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::planet::TURN;
+    use crate::MINUTES_PER_TURN as TURN;
 
     #[test]
     fn life_follows_water_outlasts_an_ice_age_and_dies_with_the_desert() {
@@ -222,10 +204,10 @@ mod tests {
                     planet.pour(&climate, 1000, water);
                 }
                 planet.turn(&mut rng, &climate, life);
-                if i.is_multiple_of(DAMP_EVERY) {
+                if i.is_multiple_of(LOOKS_EVERY) {
                     planet.find_damp(&climate);
                 }
-                life.grow(&mut rng, &climate, planet, i % DAMP_EVERY);
+                life.grow(&mut rng, &climate, planet, i % LOOKS_EVERY);
             }
         };
         let counts = |life: &Life| [1, 2, 3, 4].map(|stage| life.count(stage));
@@ -240,7 +222,7 @@ mod tests {
         for tile in (0..TILE_COUNT).filter(|&t| life.stage[t] > BARE) {
             assert!(!planet.is_sea(tile));
         }
-        let dry = |t: &usize| planet.steps_from_water(*t) == crate::planet::DRY;
+        let dry = |t: &usize| !planet.has_water(*t);
         let green = (0..TILE_COUNT).filter(|&t| life.stage[t] > BARE);
         let far = green.filter(dry).count();
         println!("{far} of them far from water");
@@ -248,7 +230,8 @@ mod tests {
 
         let before = life.stage.clone();
         turns(&mut planet, &mut life, -0.4, 8.0, 0.0);
-        let held = |t: usize| life.stage[t] == before[t] || planet.basalt[t] || before[t] > FARM;
+        let held =
+            |t: usize| life.stage[t] == before[t] || planet.basalt.get(t) || before[t] > FARM;
         assert!((0..TILE_COUNT).all(held), "ice only holds it up");
 
         turns(&mut planet, &mut life, 0.85, 12.0, 0.0);

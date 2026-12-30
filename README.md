@@ -27,6 +27,7 @@ npm install
 npm run dev      # play at the address it prints
 npm run wasm     # run in a second terminal after changing Rust code
 npm run build    # production files in web/dist
+npm run check    # the browser and native builds must compute exactly the same planet
 cd ../sim && cargo test
 ```
 
@@ -49,8 +50,8 @@ Progress is saved in the browser as the list of commands given, which are replay
 - `sim/`: every game rule, in Rust, with no graphics. `src/wasm.rs` is the only browser-facing file.
 - `web/`: drawing, input and menus, in TypeScript with Three.js. No game rules here.
 
-- `params.csv`: every number and colour that shapes the game, with what it means. This is the place to
-  tune it. Run `npm run wasm` afterwards. `sim/build.rs` turns it into typed Rust constants, and stops
+- `params.csv`: every number and colour worth tuning, with what it means. Numbers that only one algorithm cares about
+  are constants at the top of its file instead. Run `npm run wasm` afterwards. `sim/build.rs` turns it into typed Rust constants, and stops
   with the line number if a value makes no sense. The display reads the same file.
 - `docs/SKINS.md`: how to change the look: where every colour and shape lives, what to keep, and how to check it.
 
@@ -72,7 +73,7 @@ Progress is saved in the browser as the list of commands given, which are replay
 - No words on screen. The hexagon at the bottom left shows the width, fills toward the next, and turns red
   while melting. The small clock beside the thermometer shows where the heat is going and empties until it gets there.
 - The heat eases between turning points 2 to 4 planet minutes apart, about a third of them mild (`climate.rs`).
-  Glaciers slow down from `THAW` to a creep at `STANDSTILL`. One that
+  Glaciers slow down from `FREEZES` to a creep at `BOILS`. One that
   keeps eating forest and farms can live through the heat. After about a planet hour the sun swells.
 - A run ends when the glacier has melted away or been absorbed, or with its sun.
 - Neighbouring hexagons start at most one level apart, and the land falls from the poles to a dozen basins
@@ -86,7 +87,7 @@ Progress is saved in the browser as the list of commands given, which are replay
   deep snow takes its water back.
 - Rivers spring from at least 10% behind the head. Each follows the stored way downhill from hexagon to hexagon.
 - Seas in different basins have levels of their own, and become one where they meet.
-- Life is one stage for each hexagon (`life.rs`). It begins near water. In good weather (`GREEN`) grass and
+- Life is one stage for each hexagon (`life.rs`). It begins near water. In good weather grass and
   forest then spread over dry land too, all over the planet, while farms and cities need water near. Cold only holds
   it up. Floods, magma and heat without water kill it.
 - Rivers wear down their beds, and their banks crumble (`Planet::wear`). Glaciers cut valleys, deeper
@@ -96,7 +97,7 @@ Progress is saved in the browser as the list of commands given, which are replay
 - A planet whose lowest and highest ground lie further apart than `LEVELS` is `rugged`: rivers, waves and glaciers wear it down faster by
   the same factor, and it is no colder at the top.
 - A glacier climbs no steeper than `CLIMBS`. It cuts its way into cliffs and ridges, and leaves a gorge with sheer walls.
-- Meteors pelt a new planet and become rare as it calms down (`METEORS_EARLY`, `METEORS_CALM`). Each digs a crater with a rim and leaves a rock worth eating, more so the larger the crater
+- Meteors pelt a new planet and become rare as it calms down (`METEORS`). Each digs a crater with a rim and leaves a rock worth eating, more so the larger the crater
   (`Planet::strike`). None strikes a glacier.
 - Snow gathers in ground that was lowered: craters, ravines and glacial valleys. When it melts it becomes water
   there (`Planet::thaw_divots`), so craters turn into lakes and ravines into streams.
@@ -120,13 +121,13 @@ Progress is saved in the browser as the list of commands given, which are replay
   people. A city of the future becomes a mega-city, which pours magma around itself and so spreads without a fixed shape
   (`Life::sprawl`), closes bites and survives without its middle. Its hexagons feed a glacier little. Whoever eats the last
   one, once there were `PORTAL_FROM` of them, opens a portal on the nearest pentagon (`Planet::open_portal`). A glacier
-  that comes up to an open portal can go through to another planet. It keeps `KEEPS_NEAR` of its width within the galaxy and
-  `KEEPS_FAR` beyond it, and leaves the old planet for good.
+  that comes up to an open portal can go through to another planet. It keeps more of its width within the galaxy than
+  beyond it (`KEEPS`), and leaves the old planet for good.
 - Seas freeze into ice sheets and thaw again. Rivers freeze too, and each frozen hexagon adds a little water when it
   thaws (`RIVER_ICE`), as polar snow does, so seas grow as a planet ages, to about half of it.
 - Each rival has an aggression from 0 to 1 (`rival::choose`), near the average of its planet: how early, how far off and whom
   it hunts, how much it fears stronger ones, and how late it goes home from the heat.
-- The rock in a meteor's crater is a prize that rivals race for (after `PEACE`, when they also begin to hunt): a yellow one (⚡) makes a glacier faster for a while, a
+- The rock in a meteor's crater is a prize that rivals race for (after `YOUNG`, when they also begin to hunt): a yellow one (⚡) makes a glacier faster for a while, a
   blue one (⬢) makes it wider at once. Larger craters give more.
 - Life goes from grass to forest to farms. Herds roam the green land. Farms bring towns, which live off the farms around
   them and grow into cities, metropolises and cities of the future, joined by roads and then cars (`town.rs`).

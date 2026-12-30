@@ -12,9 +12,26 @@ import { People } from "./people";
 import { Sky } from "./sky";
 
 const { smoothstep } = THREE.MathUtils;
-const [TUNED_WIDTH, APPARENT_RADIUS, FURTHEST, MAP_ZOOM, DRAG, FLOAT, STRIKE, RIVALS_DRAWN, LOOKS_AHEAD, TURNS, OUT_SMALL, GLOBE_AT, DRIFTS_OUT] = [
-  "TUNED_WIDTH", "APPARENT_RADIUS", "FURTHEST", "MAP_ZOOM", "DRAG", "FLOAT", "STRIKE", "RIVALS_DRAWN", "LOOKS_AHEAD", "TURNS", "OUT_SMALL", "GLOBE_AT", "DRIFTS_OUT",
-].map((name) => number("view", name));
+const GLOBE_AT = number("view", "GLOBE_AT");
+/** Width of the hexagons that all distances here were tuned for, in planet radii. */
+const TUNED_WIDTH = 0.029;
+/** The planet looks this many tuned hexagons in radius from the glacier. */
+const APPARENT_RADIUS = 20;
+/** The furthest view of large glaciers and of the smallest ones, as multiples of the usual one. */
+const FURTHEST = 6;
+const OUT_SMALL = 3;
+/** Share of the way to the furthest view that it drifts out for each width gained. */
+const DRIFTS_OUT = 0.15;
+const MAP_ZOOM = 10;
+/** How far ahead of the head it looks, in tuned hexagons, and how quickly it turns after it, per second. */
+const LOOKS_AHEAD = 7;
+const TURNS = 1.6;
+/** Pixels that the pointer moves before a click becomes a drag. */
+const DRAG = 5;
+/** Seconds that a meteor falls, and that a number floats. */
+const STRIKE = 2.5;
+const FLOAT = 2;
+const RIVALS_DRAWN = 5;
 /** The closest view, as a multiple of the usual one. */
 const NEAREST = 0.6;
 /** For the smallest glaciers, and for those that can see the globe. */

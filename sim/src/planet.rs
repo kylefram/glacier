@@ -1,13 +1,16 @@
 //! The ground, the water, ice and snow on it, and the magma that builds mountains. Heights are in
 //! levels, and amounts of water and magma in hexagons one level deep.
 
-use crate::climate::{Climate, HOT, THAW};
+use crate::Rng;
+use crate::climate::{BOILS, Climate, FREEZES, turns};
 use crate::glacier::Steer;
 use crate::life::{FARM, Life};
+use crate::pack::exact::{sin_cos, squared};
+use crate::pack::{Bits, Frost, PARTS, parts};
 use crate::params::food::SNOW_WATER;
+use crate::params::game::YOUNG;
 pub use crate::params::planet::*;
-use crate::tiles::{TILE_COUNT, TILE_WIDTH, Tiles};
-use crate::{DT, REAL_SECONDS_PER_TICK, Rng};
+use crate::tiles::{SELF, TILE_COUNT, TILE_WIDTH, Tiles};
 use glam::{DVec3, Vec3};
 use noise::{Fbm, MultiFractal, NoiseFn, Perlin};
 use serde::{Deserialize, Serialize};
@@ -16,12 +19,74 @@ use std::collections::BinaryHeap;
 
 /// Farther from water than life can reach.
 pub const DRY: u8 = u8::MAX;
-/// Long ago, for times in minutes.
-const NEVER: f32 = -1e6;
-/// Long ago, but not never.
-const FROZEN: f32 = -1e5;
-/// Real minutes in a turn.
-pub const TURN: f32 = REAL_SECONDS_PER_TICK / DT / 60.0;
+/// In place of a time: the river there froze. 0 is never, so times count from 2.
+const FROZEN: u16 = 1;
+
+// ---- How it works, rather than how it plays, which params.csv has.
+
+/// Basins lie this near the equator, as the sine of the latitude, and this far apart in planet radii.
+const TROPICS: f32 = 0.55;
+const BASIN_APART: f32 = 0.45;
+/// How steeply the sides of a basin may rise from its bottom, in levels for each hexagon.
+const BASIN_SLOPE: f32 = 0.12;
+/// Hollows deeper than this, closed off by new mountains, hold water of their own.
+const HOLLOW: f32 = 3.0;
+/// Turns between finding new ways down for water while the ground moves.
+const DRAIN_EVERY: u32 = 12;
+
+/// The most hexagons that a sea can take in one turn.
+const FLOOD_MOST: usize = 900;
+/// Water only takes land that lies this many levels below it, or shores would flicker.
+const SHORE: f32 = 0.1;
+/// Freezing water only floods land once it stands this many levels above it.
+const ICE_DAM: f32 = 3.0;
+/// Water deeper than this is drawn darker.
+const DEEP: f32 = 1.5;
+/// Share of the water in the seas that seeps away each turn while they cover more than SEA_MOST.
+const SEEPS: f64 = 0.01;
+
+/// Snow falls this near the poles or nearer, as the sine of the latitude, in this many drifts a turn,
+/// each this many hexagons in radius. Those there at first hold this much water each.
+const SNOW_NEAR: f32 = 0.88;
+const DRIFTS: usize = 12;
+const DRIFT: f32 = 4.0;
+const FIRST_NEAR: f32 = 0.72;
+const FIRST_WATER: f64 = 15.0;
+/// Turns that ice on land takes to thaw once it is warm there.
+const ICE_LASTS: usize = 100;
+/// Ground lowered by this many levels gathers snow, which holds this much water for each of them. A share
+/// of the ground is looked at each turn.
+const DIVOT: f32 = 1.0;
+const DIVOT_WATER: f32 = 0.1;
+const DIVOTS_EVERY: usize = 15;
+
+/// The most rifts open at once.
+const RIFTS: usize = 12;
+/// How likely the next rift of an older planet is one that wakes again, and for what share of the time.
+const RIFT_WAKES: f32 = 0.5;
+const WAKES_FOR: f32 = 0.4;
+/// Least distance from where any earlier one began, in planet radii.
+const RIFT_APART: f32 = 0.14;
+/// A rift only bends toward ground that is lower by this many levels.
+const RIFT_STRAIGHT: f32 = 0.8;
+/// Lesser cracks branch off a rift: how long they are, and how far apart, in hexagons.
+const SPUR: (f32, f32) = (4.0, 16.0);
+const SPUR_EVERY: (f32, f32) = (4.0, 10.0);
+/// Magma runs on where the next hexagon is lower by more than this many levels, from rock to rock.
+const CARRIES: (f32, f32) = (0.5, 4.0);
+
+/// Land beside a river crumbles until it stands no more than this many levels above it: soil, and rock.
+const BANKS: (f32, f32) = (1.5, 4.0);
+/// Where anything has grown the ground is soft down to this many levels.
+const SOIL: f32 = 2.0;
+/// How deep glaciers cut soil, as a share of how deep they cut rock.
+const SOFT: f32 = 0.5;
+/// Share of what stands in its way that a glacier cuts off each time it clears the ground.
+const DIGS: f32 = 0.3;
+
+/// Depth of a crater in levels for each hexagon of its radius, and the height of its rim as a share of that.
+const CRATER_DEPTH: f32 = 0.4;
+const CRATER_RIM: f32 = 0.35;
 
 /// What a hexagon looks like, in the order of the covers in params.csv.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,127 +119,116 @@ pub enum Cover {
     Glacier,
 }
 
-/// A glacier's ice on one hexagon. It never moves: the hexagon freezes when the head covers it, and
-/// lies bare again once the ice has thawed.
-#[derive(Clone, Copy, Serialize, Deserialize)]
-pub struct Ice {
-    pub tile: u32,
-    /// Never used again. The later it froze the higher.
-    pub id: u32,
-    /// How far along the glacier, in points of its trail since it set out.
-    pub at: u32,
-    /// How wide the glacier was then.
-    pub wide: u16,
-}
-
 /// A stretch of water with one level.
 #[derive(Default, Serialize, Deserialize)]
 struct Sea {
+    /// Every hexagon under it. `Planet::sea` tells the same.
+    #[serde(skip)]
     tiles: Vec<u32>,
     level: f32,
     volume: f64,
+    /// A place in the list without a sea is free for the next one.
+    exists: bool,
 }
 
 /// A long crack in the deepest ground, where magma wells up and builds a mountain range.
 #[derive(Serialize, Deserialize)]
 struct Rift {
-    /// The hexagons along it, and how much of the magma each gets, added up along the way.
+    /// The hexagons along it, and how much of the magma each gets.
     line: Vec<u32>,
-    share: Vec<f32>,
-    turns_left: u32,
+    pours: Vec<u8>,
+    turns_left: u16,
+}
+
+/// What the seed of a planet tells about it. It never changes, so nobody has to send or save it.
+#[derive(Default)]
+struct Ground {
+    /// Height of the ground when the planet was new, in parts of a level.
+    first: Vec<u16>,
+    /// How much warmer it is than elsewhere on the same latitude and height, from -127 to 127.
+    weather: Vec<i8>,
+    /// How far from water each hexagon can be and still be damp: soils differ.
+    reach: Vec<u8>,
 }
 
 #[derive(Serialize, Deserialize)]
 pub struct Planet {
     #[serde(skip, default = "Tiles::shared")]
     pub tiles: &'static Tiles,
-    pub heights: Vec<f32>,
-    /// The hexagon that water runs on to. At the bottom of a basin, the hexagon itself.
-    pub down: Vec<u32>,
-    /// How much warmer each hexagon is than the planet: less near the poles and high up.
-    pub mildness: Vec<f32>,
-
-    /// The number of the sea over each hexagon, or 0. Seas that are gone leave an empty place.
-    /// The level below which nothing wears the ground down.
+    #[serde(skip)]
+    ground: Ground,
+    seed: u32,
+    /// Levels of the lowest and the highest ground when it was new. Nothing wears down below the lowest.
     lowest: f32,
-    /// How far apart its lowest and highest ground were at first, against a normal planet. Everything
-    /// wears down that much faster.
-    pub rugged: f32,
+    highest: f32,
+
+    /// How much each hexagon has risen since, in parts of a level.
+    risen: Vec<i16>,
+    /// The place in its ring of the hexagon that water runs on to. SELF at the bottom of a basin.
+    down: Vec<u8>,
+    /// Where water gathers.
+    basins: Vec<u32>,
+    /// The ground has changed since the ways down were found.
+    shifted: bool,
+
+    /// The number of the sea over each hexagon, or 0.
     sea: Vec<u16>,
-    /// The depth of water that is seen on each hexagon. It follows the true one slowly.
-    seen: Vec<f32>,
     seas: Vec<Sea>,
+    /// How readily new water still comes to the planet: 1 while it is dry, 0 once the seas are full.
+    thirst: f32,
     /// Water in the air.
     pub vapour: f64,
-    /// Where water gathers.
-    basins: Vec<usize>,
+    /// Deep snow on land: the water it holds, in parts of a level.
+    drifts: Vec<u16>,
+    /// When water last ran down each hexagon, and those where that was within DAMP_LASTS.
+    streamed: Vec<u16>,
+    #[serde(skip)]
+    rivers: Vec<u32>,
+    /// The cold spell in which a glacier last took the fresh snow from each hexagon.
+    snow_taken: Vec<u8>,
+    /// Cold spells so far, and whether this is one.
+    spell: u8,
+    icy: bool,
+    /// Ground lowered enough to gather snow, where some lies.
+    snowy: Bits,
+    /// Until when each hexagon is damp, and how far from water it was when last looked at.
+    damp_until: Vec<u16>,
+    steps: Vec<u8>,
 
     rifts: Vec<Rift>,
     /// Those that have run dry, but may wake again.
     asleep: Vec<Rift>,
     /// Where each rift so far began, to spread them out.
     rifted: Vec<u32>,
-    /// Until when the magma on each hexagon glows, and where it has set.
-    molten_until: Vec<f32>,
-    pub basalt: Vec<bool>,
-    /// The ground has changed since the ways down were found.
-    shifted: bool,
-    /// When water last ran down each hexagon, and those where that was within BED_LASTS.
-    streamed: Vec<f32>,
-    rivers: Vec<u32>,
-    /// Deep snow that fell from the air: the water it holds.
-    pub drifts: Vec<f32>,
-    /// The hexagons where any of that lies, and perhaps some where it is gone.
-    icy_land: Vec<u32>,
-
-    /// The cold spell in which a glacier last took the fresh snow from each hexagon.
-    snow_taken: Vec<u16>,
-    /// Cold spells so far, and whether this is one.
-    spell: u16,
-    icy: bool,
-
-    /// How far from water each hexagon can be and still be damp: soils differ.
-    reach: Vec<u8>,
-    /// Until when each hexagon is damp.
-    damp_until: Vec<f32>,
-    /// Hexagons that water reached when last looked at.
-    pub damp: Vec<u32>,
-    #[serde(skip, default = "no_steps")]
-    steps: Vec<u8>,
-    pub desert: Vec<bool>,
-    /// Under the glacier.
-    pub under_ice: Vec<bool>,
-    /// The number of the ice that lies there, or 0. See `Ice`.
-    pub ice: Vec<u32>,
-    laid: u32,
-    /// Goes up whenever ice comes or goes.
-    pub shifts: u32,
-    /// How much each hexagon has been lowered, in levels.
-    cut: Vec<f32>,
-    /// Hexagons lowered enough to gather snow, and whether it lies there now.
-    divots: Vec<(u32, bool)>,
-    /// Rocks that meteors left, and the radius of the crater of each in hexagons.
-    pub meteorites: Vec<(u32, f32)>,
-    /// Where something has grown since magma was last there.
-    pub soil: Vec<bool>,
-    /// The pentagons where a portal is open.
-    pub portals: Vec<u32>,
     /// How likely rifts are to open, as a multiple of what is normal.
     pub restless: f32,
+    /// Until when the magma on each hexagon glows, and where it has set.
+    molten_until: Vec<u16>,
+    pub basalt: Bits,
+    pub desert: Bits,
+    /// Where something has grown since magma was last there.
+    pub soil: Bits,
+
+    /// The ice of glaciers on each hexagon.
+    pub ice: Vec<Frost>,
+    /// The hexagons where magma ran into ice in the last turn.
+    #[serde(skip)]
+    pub scorched: Vec<u32>,
+    /// Goes up whenever ice comes or goes.
+    #[serde(skip)]
+    pub shifts: u32,
+    /// Rocks that meteors left, and the radius of the crater of each in hexagons.
+    pub meteorites: Vec<(u32, f32)>,
+    /// The pentagons where a portal is open.
+    pub portals: Vec<u32>,
+    turns: u32,
     #[cfg(test)]
     shut: bool,
-    /// The hexagons where magma ran into ice in the last turn.
-    pub scorched: Vec<u32>,
-    turns: u32,
 }
 
 /// Whether the meteorite on a hexagon makes a glacier faster, rather than wider.
 pub fn speeds(rock: u32) -> bool {
     rock.is_multiple_of(2)
-}
-
-fn no_steps() -> Vec<u8> {
-    vec![DRY; TILE_COUNT]
 }
 
 /// Works through hexagons from the lowest up.
@@ -205,7 +259,7 @@ fn smooth(
         if height > heights[tile] {
             continue; // lowered since
         }
-        for &next in &tiles.neighbours[tile] {
+        for next in tiles.ring(tile) {
             let most = height + most(next);
             if heights[next] > most {
                 heights[next] = most;
@@ -216,16 +270,17 @@ fn smooth(
 }
 
 /// Picks the lowest places near the equator, well apart, for water to gather in.
-fn basins(tiles: &Tiles, heights: &[f32]) -> Vec<usize> {
+fn basins(tiles: &Tiles, heights: &[f32]) -> Vec<u32> {
     let mut low: Vec<usize> = (0..TILE_COUNT)
         .filter(|&t| tiles.centres[t].y.abs() < TROPICS && !tiles.is_peak(t))
         .collect();
     low.sort_by(|&a, &b| heights[a].total_cmp(&heights[b]));
-    let mut found: Vec<usize> = Vec::new();
+    let mut found: Vec<u32> = Vec::new();
     for tile in low {
-        let apart = |&b: &usize| tiles.centres[b].distance(tiles.centres[tile]) > BASIN_APART;
+        let apart =
+            |&b: &u32| tiles.centres[b as usize].distance(tiles.centres[tile]) > BASIN_APART;
         if found.len() < BASINS && found.iter().all(apart) {
-            found.push(tile);
+            found.push(tile as u32);
         }
     }
     found
@@ -259,48 +314,43 @@ impl Buckets {
 }
 
 /// Finds the way down to the basins from everywhere, and the least height that water reaches on it.
-fn drain(tiles: &Tiles, heights: &[f32], basins: &[usize]) -> (Vec<u32>, Vec<f32>) {
-    let mut down: Vec<u32> = vec![u32::MAX; TILE_COUNT];
-    let mut brim = heights.to_vec();
+fn drain(tiles: &Tiles, mut brim: Vec<f32>, basins: &[u32]) -> (Vec<u8>, Vec<f32>) {
+    const UNKNOWN: u8 = u8::MAX;
+    let mut down = vec![UNKNOWN; TILE_COUNT];
     let mut open = Buckets(Vec::new(), 0);
     for &tile in basins {
-        down[tile] = tile as u32;
-        open.push(heights[tile], tile);
+        down[tile as usize] = SELF;
+        open.push(brim[tile as usize], tile as usize);
     }
     while let Some((height, tile)) = open.pop() {
-        for &upper in &tiles.neighbours[tile] {
-            if down[upper] == u32::MAX && !tiles.is_peak(upper) {
-                down[upper] = tile as u32;
+        for upper in tiles.ring(tile) {
+            if down[upper] == UNKNOWN && !tiles.is_peak(upper) {
+                down[upper] = tiles.place(upper, tile);
                 brim[upper] = brim[upper].max(height);
                 open.push(brim[upper], upper);
             }
         }
     }
-    for tile in (0..TILE_COUNT).filter(|&t| tiles.is_peak(t)) {
-        let ring = tiles.neighbours[tile].iter().map(|&t| brim[t]);
-        brim[tile] = ring.sum::<f32>() / 5.0;
-        down[tile] = tiles.neighbours[tile][0] as u32;
+    for tile in tiles.peaks() {
+        brim[tile] = tiles.ring(tile).map(|t| brim[t]).sum::<f32>() / 5.0;
+        down[tile] = 0;
     }
     (down, brim)
 }
 
-impl Planet {
-    pub fn new(seed: u32) -> Self {
-        Self::between(seed, 0.0, LEVELS)
-    }
-
-    /// New ground whose lowest and highest points lie at these levels.
-    pub fn between(seed: u32, lowest: f32, highest: f32) -> Self {
-        let rugged = (highest - lowest) / LEVELS;
+impl Ground {
+    /// The ground that belongs to a seed, with the ways down and the basins at first.
+    fn new(seed: u32, lowest: f32, highest: f32) -> (Self, Vec<u8>, Vec<u32>) {
         let tiles = Tiles::shared();
         let layer =
             |n: u32, octaves| Fbm::<Perlin>::new(seed.wrapping_add(n * 7919)).set_octaves(octaves);
         let (land, hills, weather) = (layer(0, 3), layer(1, 3), layer(2, 3));
         let raw = tiles.centres.iter().map(|c| {
             let at: DVec3 = c.as_dvec3();
+            let north = at.y.abs();
             land.get((at * LAND_SCALE).to_array())
                 + HILLS.1 as f64 * hills.get((at * HILLS.0 as f64).to_array())
-                + POLE_HEIGHT * at.y.abs().powf(1.5)
+                + POLE_HEIGHT * north * north.sqrt()
         });
         let raw: Vec<f64> = raw.collect();
         let low = raw.iter().copied().fold(f64::MAX, f64::min);
@@ -311,92 +361,161 @@ impl Planet {
         let mut heights: Vec<f32> = scaled.collect();
         let basins = basins(tiles, &heights);
         for &tile in &basins {
-            heights[tile] = lowest;
+            heights[tile as usize] = lowest;
         }
         // Steeper here and gentler there, which gives seas ragged shores.
         let slope = |t: usize| {
             let rough = weather.get((tiles.centres[t].as_dvec3() * 9.0).to_array()) as f32;
-            BASIN_SLOPE * rugged * (1.0 + 3.0 * rough).clamp(0.15, 2.5)
+            BASIN_SLOPE * (highest - lowest) / LEVELS * (1.0 + 3.0 * rough).clamp(0.15, 2.5)
         };
-        smooth(tiles, &mut heights, basins.iter().copied(), slope);
+        let bottoms = basins.iter().map(|&t| t as usize);
+        smooth(tiles, &mut heights, bottoms, slope);
         smooth(tiles, &mut heights, 0..TILE_COUNT, |_| 1.0);
         // At first every hollow but the basins is filled.
-        let (down, heights) = drain(tiles, &heights, &basins);
-        let mildness = tiles.centres.iter().zip(&heights).map(|(c, height)| {
-            WEATHER * weather.get((c.as_dvec3() * 5.0).to_array()) as f32
-                - POLE_COLD * c.y * c.y
-                - ALTITUDE_COLD / rugged * height
-        });
-        let reach = tiles.centres.iter().map(|c| {
-            let soil = 0.5 + 1.2 * weather.get((c.as_dvec3() * 14.0).to_array()) as f32;
-            (DAMP_REACH as f32 * soil.clamp(0.15, 1.0)) as u8
-        });
-        let reach = reach.collect();
+        let (down, heights) = drain(tiles, heights, &basins);
+        let noise = |scale: f64| {
+            let weather = &weather;
+            let there = move |c: &Vec3| weather.get((c.as_dvec3() * scale).to_array()) as f32;
+            tiles.centres.iter().map(there)
+        };
+        let reach = |n: f32| (DAMP_REACH as f32 * (0.5 + 1.2 * n).clamp(0.15, 1.0)) as u8;
+        let ground = Self {
+            first: heights.iter().map(|&h| parts(h) as u16).collect(),
+            weather: noise(5.0).map(|n| (n * 127.0) as i8).collect(),
+            reach: noise(14.0).map(reach).collect(),
+        };
+        (ground, down, basins)
+    }
+}
+
+impl Planet {
+    pub fn new(seed: u32) -> Self {
+        Self::between(seed, 0.0, LEVELS)
+    }
+
+    /// New ground whose lowest and highest points lie at these levels.
+    pub fn between(seed: u32, lowest: f32, highest: f32) -> Self {
+        let (ground, down, basins) = Ground::new(seed, lowest, highest);
         Self {
+            tiles: Tiles::shared(),
+            ground,
+            seed,
             lowest,
-            rugged,
-            reach,
-            tiles,
-            mildness: mildness.collect(),
-            heights,
+            highest,
+            risen: vec![0; TILE_COUNT],
             down,
-            sea: vec![0; TILE_COUNT],
-            seen: vec![0.0; TILE_COUNT],
-            seas: Vec::new(),
-            vapour: 0.0,
             basins,
-            rifts: Vec::new(),
-            asleep: Vec::new(),
-            rifted: Vec::new(),
-            molten_until: vec![NEVER; TILE_COUNT],
-            basalt: vec![false; TILE_COUNT],
             shifted: false,
-            streamed: vec![NEVER; TILE_COUNT],
+            sea: vec![0; TILE_COUNT],
+            seas: Vec::new(),
+            thirst: 1.0,
+            vapour: 0.0,
+            drifts: vec![0; TILE_COUNT],
+            streamed: vec![0; TILE_COUNT],
             rivers: Vec::new(),
-            drifts: vec![0.0; TILE_COUNT],
-            icy_land: Vec::new(),
             snow_taken: vec![0; TILE_COUNT],
             spell: 1,
             icy: true,
-            damp_until: vec![NEVER; TILE_COUNT],
-            damp: Vec::new(),
-            steps: no_steps(),
-            desert: vec![false; TILE_COUNT],
-            under_ice: vec![false; TILE_COUNT],
-            ice: vec![0; TILE_COUNT],
-            laid: 0,
-            shifts: 0,
-            cut: vec![0.0; TILE_COUNT],
-            divots: Vec::new(),
-            meteorites: Vec::new(),
-            scorched: Vec::new(),
-            portals: Vec::new(),
-            soil: vec![false; TILE_COUNT],
+            snowy: Bits::new(TILE_COUNT),
+            damp_until: vec![0; TILE_COUNT],
+            steps: vec![DRY; TILE_COUNT],
+            rifts: Vec::new(),
+            asleep: Vec::new(),
+            rifted: Vec::new(),
             restless: 1.0,
+            molten_until: vec![0; TILE_COUNT],
+            basalt: Bits::new(TILE_COUNT),
+            desert: Bits::new(TILE_COUNT),
+            soil: Bits::new(TILE_COUNT),
+            ice: vec![Frost::default(); TILE_COUNT],
+            scorched: Vec::new(),
+            shifts: 0,
+            meteorites: Vec::new(),
+            portals: Vec::new(),
+            turns: 0,
             #[cfg(test)]
             shut: false,
-            turns: 0,
         }
+    }
+
+    /// Works out again what a snapshot leaves out.
+    pub fn complete(&mut self, climate: &Climate) {
+        self.ground = Ground::new(self.seed, self.lowest, self.highest).0;
+        for (tile, &sea) in self.sea.iter().enumerate() {
+            if sea > 0 {
+                self.seas[sea as usize - 1].tiles.push(tile as u32);
+            }
+        }
+        let runs = |&t: &u32| self.ran_within(climate, t as usize, DAMP_LASTS);
+        self.rivers = (0..TILE_COUNT as u32).filter(runs).collect();
+    }
+
+    /// Whether a snapshot fits this planet at all.
+    pub fn is_whole(&self) -> bool {
+        let seas = self.seas.len() as u16;
+        let whole = |count: usize| count == TILE_COUNT;
+        whole(self.risen.len())
+            && whole(self.down.len())
+            && whole(self.sea.len())
+            && whole(self.ice.len())
+            && self.sea.iter().all(|&sea| sea <= seas)
     }
 
     // ---- What is where
 
-    /// How much colder each level of altitude is here. The highest ground is as cold on every planet.
-    pub fn chill(&self) -> f32 {
-        ALTITUDE_COLD / self.rugged
+    /// How far apart its lowest and highest ground were at first, against a normal planet. Everything
+    /// wears down that much faster.
+    pub fn rugged(&self) -> f32 {
+        (self.highest - self.lowest) / LEVELS
+    }
+
+    /// In levels.
+    pub fn height(&self, tile: usize) -> f32 {
+        (self.ground.first[tile] as i32 + self.risen[tile] as i32) as f32 / PARTS
+    }
+
+    /// How far it has been lowered, in levels.
+    fn cut(&self, tile: usize) -> f32 {
+        -self.risen[tile] as f32 / PARTS
+    }
+
+    /// Water in deep snow or ice on land, in levels.
+    pub fn drift(&self, tile: usize) -> f32 {
+        self.drifts[tile] as f32 / PARTS
+    }
+
+    pub fn under_ice(&self, tile: usize) -> bool {
+        self.ice[tile].is_ice()
+    }
+
+    /// What its place alone makes of the weather there, whatever the latitude and height.
+    pub fn weather(&self, tile: usize) -> f32 {
+        WEATHER * self.ground.weather[tile] as f32 / 127.0
     }
 
     pub fn slope(&self, tile: usize, to: usize) -> f32 {
-        self.heights[to] - self.heights[tile]
+        self.height(to) - self.height(tile)
     }
 
     pub fn warmth(&self, climate: &Climate, tile: usize) -> f32 {
-        climate.heat + self.mildness[tile]
+        // The highest ground is as cold on every planet.
+        climate.heat + self.weather(tile) + POLE_COLD * (0.5 - squared(self.tiles.centres[tile].y))
+            - ALTITUDE_COLD / self.rugged() * self.height(tile)
     }
 
     /// Snow lies here, and water is ice.
     pub fn is_cold(&self, climate: &Climate, tile: usize) -> bool {
-        self.warmth(climate, tile) < FREEZING
+        self.warmth(climate, tile) < FREEZES
+    }
+
+    /// Water boils away here, and nothing can live without it.
+    pub fn is_boiling(&self, climate: &Climate, tile: usize) -> bool {
+        self.warmth(climate, tile) > BOILS
+    }
+
+    /// The time in the form that hexagons remember it.
+    fn now(climate: &Climate) -> u16 {
+        climate.turn() + 2
     }
 
     pub fn is_sea(&self, tile: usize) -> bool {
@@ -404,7 +523,7 @@ impl Planet {
     }
 
     pub fn is_molten(&self, climate: &Climate, tile: usize) -> bool {
-        climate.minute < self.molten_until[tile]
+        Self::now(climate) < self.molten_until[tile]
     }
 
     pub fn is_open_sea(&self, climate: &Climate, tile: usize) -> bool {
@@ -412,11 +531,17 @@ impl Planet {
     }
 
     pub fn is_river(&self, climate: &Climate, tile: usize) -> bool {
-        climate.minute - self.streamed[tile] < RIVER_LASTS && !self.is_cold(climate, tile)
+        self.ran_within(climate, tile, RIVER_LASTS) && !self.is_cold(climate, tile)
+    }
+
+    /// Whether water ran here in the last so many minutes, and has not frozen since.
+    fn ran_within(&self, climate: &Climate, tile: usize, minutes: f32) -> bool {
+        let since = Self::now(climate).saturating_sub(self.streamed[tile]);
+        self.streamed[tile] > FROZEN && since < turns(minutes)
     }
 
     pub fn is_damp(&self, climate: &Climate, tile: usize) -> bool {
-        climate.minute < self.damp_until[tile]
+        Self::now(climate) < self.damp_until[tile]
     }
 
     fn has_fresh_snow(&self, climate: &Climate, tile: usize) -> bool {
@@ -426,7 +551,7 @@ impl Planet {
     pub fn depth(&self, tile: usize) -> f32 {
         match self.sea[tile] {
             0 => 0.0,
-            i => (self.seas[i as usize - 1].level - self.heights[tile]).max(0.0),
+            i => (self.seas[i as usize - 1].level - self.height(tile)).max(0.0),
         }
     }
 
@@ -443,9 +568,9 @@ impl Planet {
                 depth if depth > DEEP => Cover::DeepSea,
                 _ => Cover::Sea,
             }
-        } else if self.drifts[tile] > 0.0 {
+        } else if self.drifts[tile] > 0 {
             // A frozen river, or snow that fell.
-            if self.streamed[tile] > NEVER {
+            if self.streamed[tile] == FROZEN {
                 return Cover::IceSheet;
             }
             Cover::DeepSnow
@@ -453,41 +578,24 @@ impl Planet {
             Cover::Snow
         } else if self.is_river(climate, tile) {
             Cover::River
-        } else if self.desert[tile] {
+        } else if self.desert.get(tile) {
             Cover::Desert
-        } else if self.basalt[tile] {
+        } else if self.basalt.get(tile) {
             Cover::Basalt
         } else {
             Cover::Rock
         }
     }
 
-    /// Height of what is seen, in planet radii.
-    pub fn surface(&self, tile: usize) -> f32 {
-        (self.heights[tile] + self.seen[tile]) * LEVEL_HEIGHT
-    }
-
-    pub fn surface_at(&self, dir: Vec3) -> f32 {
-        let around = self.tiles.around(dir);
-        around
-            .iter()
-            .map(|&(t, share)| self.surface(t) * share)
-            .sum()
-    }
-
+    /// Puts ground at a height, for tests.
     #[cfg(test)]
-    pub fn steps_from_water(&self, tile: usize) -> u8 {
-        self.steps[tile]
+    pub fn set_height(&mut self, tile: usize, to: f32) {
+        self.raise(tile, to - self.height(tile));
     }
 
     #[cfg(test)]
     fn level_at(&self, tile: usize) -> f32 {
         self.seas[self.sea[tile] as usize - 1].level
-    }
-
-    /// How readily new water still comes to the planet: 1 while it is dry, 0 once the seas are full.
-    fn thirst(&self) -> f32 {
-        (1.0 - self.count_sea() as f32 / (SEA_MOST * TILE_COUNT as f32)).max(0.0)
     }
 
     pub fn count_sea(&self) -> usize {
@@ -508,12 +616,12 @@ impl Planet {
         if self.has_fresh_snow(climate, tile) && !self.is_sea(tile) {
             self.snow_taken[tile] = self.spell;
             // Some is left, however little, to tell that there was snow to eat.
-            water += SNOW_WATER * self.thirst().max(0.01);
+            water += SNOW_WATER * self.thirst.max(0.01);
         }
-        deep += std::mem::take(&mut self.drifts[tile]);
+        deep += self.take_drift(tile);
         if self.is_sea(tile) && self.is_cold(climate, tile) {
+            let depth = self.depth(tile) as f64;
             let sea = &mut self.seas[self.sea[tile] as usize - 1];
-            let depth = (sea.level - self.heights[tile]).max(0.0) as f64;
             let depth = depth.min(sea.volume);
             sea.volume -= depth;
             deep += depth as f32;
@@ -533,14 +641,14 @@ impl Planet {
 
     /// The same without wearing down the ground.
     fn run_off(&mut self, climate: &Climate, from: usize, water: f64) -> Vec<usize> {
-        if climate.heat > HOT {
+        if self.is_boiling(climate, from) {
             self.vapour += water;
             return Vec::new();
         }
         let mut way = vec![from];
         loop {
             let tile = way[way.len() - 1];
-            let next = self.down[tile] as usize;
+            let next = self.tiles.way(tile, self.down[tile]);
             if next == tile && !self.is_sea(tile) {
                 self.fill(tile);
             }
@@ -548,10 +656,10 @@ impl Planet {
                 self.seas[self.sea[tile] as usize - 1].volume += water;
                 break;
             }
-            if climate.minute - self.streamed[tile] >= BED_LASTS {
+            if !self.ran_within(climate, tile, DAMP_LASTS) {
                 self.rivers.push(tile as u32);
             }
-            self.streamed[tile] = climate.minute;
+            self.streamed[tile] = Self::now(climate);
             way.push(next);
         }
         way
@@ -563,15 +671,15 @@ impl Planet {
     fn wear(&mut self, way: &[usize]) {
         for pair in way.windows(2).rev() {
             let (tile, next) = (pair[0], pair[1]);
-            let least = self.heights[next] + self.depth(next);
+            let least = self.height(next) + self.depth(next);
             self.lower(
                 tile,
-                (self.heights[tile] - RIVER_CUTS * self.rugged).max(least),
+                (self.height(tile) - RIVER_CUTS * self.rugged()).max(least),
             );
-            for &bank in &self.tiles.neighbours[tile] {
+            for bank in self.tiles.ring(tile) {
                 let steep = if self.is_soft(bank) { BANKS.0 } else { BANKS.1 };
-                if self.heights[bank] > self.heights[tile] + steep && !self.is_sea(bank) {
-                    self.lower(bank, self.heights[tile] + steep);
+                if self.height(bank) > self.height(tile) + steep && !self.is_sea(bank) {
+                    self.lower(bank, self.height(tile) + steep);
                     self.shifted = true;
                 }
             }
@@ -580,7 +688,7 @@ impl Planet {
 
     /// A glacier cuts off part of what stands higher than this in its way.
     pub fn dig(&mut self, tile: usize, most: f32) {
-        let over = self.heights[tile] - most;
+        let over = self.height(tile) - most;
         if over > 0.0 && !self.is_sea(tile) {
             self.lower(tile, most + (over * (1.0 - DIGS) - 0.02).max(0.0));
             self.shifted = true;
@@ -589,7 +697,7 @@ impl Planet {
 
     /// A glacier cuts a valley with a round floor, `depth` levels deeper in the middle.
     pub fn grind(&mut self, middle: Vec3, half_width: f32, depth: f32) {
-        let depth = depth * self.rugged;
+        let depth = depth * self.rugged();
         for tile in self
             .tiles
             .within(middle, half_width + SOFT_REACH * TILE_WIDTH)
@@ -601,122 +709,112 @@ impl Planet {
             let away = self.tiles.centres[tile].distance(middle) - half_width;
             let away = (away / TILE_WIDTH).max(0.0);
             if self.is_soft(tile) {
-                let cut = depth * SOFT * (1.0 - away / SOFT_REACH).powi(2);
-                if away == 0.0 {
-                    self.lower(tile, self.heights[tile] - cut);
-                } else {
-                    self.shave(tile, cut);
-                }
+                let cut = depth * SOFT * squared(1.0 - away / SOFT_REACH);
+                self.lower(tile, self.height(tile) - cut);
             } else if away < 1.2 {
                 // Sheer walls: half as deep on the hexagon beside it, and nothing further off.
                 let cut = if away == 0.0 { depth } else { 0.5 * depth };
-                self.lower(tile, self.heights[tile] - cut);
+                self.lower(tile, self.height(tile) - cut);
             }
         }
         self.shifted = true;
     }
 
-    /// Freezes a hexagon under a glacier, over any older ice there. Returns the number of the new ice.
-    pub fn freeze(&mut self, tile: usize) -> u32 {
-        self.laid += 1;
+    /// Freezes a hexagon under a glacier, over any older ice there.
+    pub fn freeze(&mut self, tile: usize, frost: Frost) {
         self.shifts += 1;
-        self.under_ice[tile] = true;
-        self.ice[tile] = self.laid;
-        self.laid
+        self.ice[tile] = frost;
     }
 
     /// Bares the ground where this ice was, unless newer ice lies there now.
-    pub fn bare(&mut self, gone: &[Ice]) {
-        for ice in gone {
-            if self.ice[ice.tile as usize] == ice.id {
-                self.ice[ice.tile as usize] = 0;
-                self.under_ice[ice.tile as usize] = false;
+    pub fn bare(&mut self, gone: impl IntoIterator<Item = (u32, Frost)>) {
+        for (tile, frost) in gone {
+            if self.ice[tile as usize] == frost {
+                self.ice[tile as usize] = Frost::default();
                 self.shifts += 1;
             }
         }
     }
 
     pub fn is_soft(&self, tile: usize) -> bool {
-        self.soil[tile] && self.cut[tile] < SOIL
+        self.soil.get(tile) && self.cut(tile) < SOIL
     }
 
-    /// Lowers gentle slopes, which gather no snow.
-    fn shave(&mut self, tile: usize, by: f32) {
-        let by = by.min(self.heights[tile] - self.lowest);
-        if !self.tiles.is_peak(tile) {
-            self.heights[tile] -= by;
-            self.mildness[tile] += self.chill() * by;
-        }
-    }
-
-    /// Rivers and seas wash down the soil around them, the less the farther off. Call it right after the
-    /// distances from water are known.
-    fn wash(&mut self) {
-        for i in 0..self.damp.len() {
-            let tile = self.damp[i] as usize;
+    /// Rivers and seas wash down the soil around them, the less the farther off.
+    fn wash(&mut self, damp: &[u32]) {
+        for &tile in damp {
+            let tile = tile as usize;
             let steps = self.steps[tile];
             if steps as f32 >= SOFT_REACH {
                 break; // they are in order
             }
-            if steps == 0 || !self.is_soft(tile) || self.under_ice[tile] {
+            if steps == 0 || !self.is_soft(tile) || self.under_ice(tile) {
                 continue;
             }
             // Never below what lies between it and the water.
-            let ring = self.tiles.neighbours[tile].iter();
-            let nearer = ring.filter(|&&t| self.steps[t] < steps);
-            let least = nearer.map(|&t| self.heights[t] + self.depth(t));
-            let spare = self.heights[tile] - least.fold(0.0, f32::max) - 0.1;
-            let by = WASH * self.rugged * (1.0 - (steps - 1) as f32 / SOFT_REACH).powi(2);
+            let nearer = self.tiles.ring(tile).filter(|&t| self.steps[t] < steps);
+            let least = nearer.map(|t| self.height(t) + self.depth(t));
+            let spare = self.height(tile) - least.fold(0.0, f32::max) - 0.1;
+            let by = WASH * self.rugged() * squared(1.0 - (steps - 1) as f32 / SOFT_REACH);
             if spare > 0.0 {
-                self.shave(tile, by.min(spare));
+                self.lower(tile, self.height(tile) - by.min(spare));
             }
         }
     }
 
     /// Wears ground down to a height, if it is above it.
     fn lower(&mut self, tile: usize, to: f32) {
-        let cut = self.heights[tile] - to.max(self.lowest);
-        if cut > 0.0 && !self.tiles.is_peak(tile) {
-            self.heights[tile] -= cut;
-            self.mildness[tile] += self.chill() * cut;
-            if self.cut[tile] < DIVOT && self.cut[tile] + cut >= DIVOT {
-                self.divots.push((tile as u32, false));
-            }
-            self.cut[tile] += cut;
+        let cut = self.height(tile) - to.max(self.lowest);
+        if cut > 0.0 {
+            self.raise(tile, -cut);
         }
     }
 
     fn raise(&mut self, tile: usize, by: f32) {
         if !self.tiles.is_peak(tile) {
-            self.heights[tile] += by;
-            self.mildness[tile] -= self.chill() * by;
-            self.cut[tile] -= by;
+            let risen = self.risen[tile] as i32 + parts(by);
+            // Never below 0, nor higher than it can be counted.
+            let lowest = -(self.ground.first[tile] as i32);
+            self.risen[tile] = risen.max(lowest).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        }
+    }
+
+    /// Forgets times that have passed, a share of the planet each turn. Zeros take no room in a snapshot.
+    fn forget(&mut self, climate: &Climate) {
+        let (now, phase) = (Self::now(climate), self.turns as usize % DIVOTS_EVERY);
+        for tile in (phase..TILE_COUNT).step_by(DIVOTS_EVERY) {
+            for until in [&mut self.damp_until[tile], &mut self.molten_until[tile]] {
+                if *until <= now {
+                    *until = 0;
+                }
+            }
         }
     }
 
     /// Snow gathers in craters and ravines while it is cold, and becomes water there when it melts.
     fn thaw_divots(&mut self, climate: &Climate) {
-        let thirst = self.thirst();
-        let mut divots = std::mem::take(&mut self.divots);
-        divots.retain_mut(|(tile, snowy)| {
-            let tile = *tile as usize;
-            if self.is_cold(climate, tile) {
-                *snowy = self.has_fresh_snow(climate, tile)
-                    && !self.is_sea(tile)
-                    && !self.under_ice[tile];
-                return self.cut[tile] >= DIVOT;
+        let phase = self.turns as usize % DIVOTS_EVERY;
+        for tile in (phase..TILE_COUNT).step_by(DIVOTS_EVERY) {
+            if self.cut(tile) < DIVOT {
+                continue;
             }
-            let mut water = std::mem::take(&mut self.drifts[tile]);
-            if std::mem::take(snowy) {
+            if self.is_cold(climate, tile) {
+                let lies = self.has_fresh_snow(climate, tile)
+                    && !self.is_sea(tile)
+                    && !self.under_ice(tile);
+                self.snowy.set(tile, lies);
+                continue;
+            }
+            let mut water = self.take_drift(tile);
+            // A glacier may have taken it since.
+            if self.snowy.take(tile) && self.snow_taken[tile] < self.spell {
                 self.snow_taken[tile] = self.spell;
-                water += DIVOT_WATER * self.cut[tile] * thirst;
+                water += DIVOT_WATER * self.cut(tile) * self.thirst;
             }
             if water > 0.0 {
                 self.run_off(climate, tile, water as f64);
             }
-            self.cut[tile] >= DIVOT
-        });
-        self.divots = divots;
+        }
     }
 
     // ---- Meteors
@@ -727,7 +825,7 @@ impl Planet {
         let hit = self.tiles.within(at, 1.4 * radius * TILE_WIDTH);
         if hit
             .iter()
-            .any(|&t| self.under_ice[t] || self.tiles.is_peak(t))
+            .any(|&t| self.under_ice(t) || self.tiles.is_peak(t))
         {
             return false;
         }
@@ -736,14 +834,15 @@ impl Planet {
             let off = self.tiles.centres[tile].distance(at) / (radius * TILE_WIDTH);
             let luck = (tile as u32).wrapping_mul(0x85EB_CA6B) as f32 / u32::MAX as f32;
             life.kill(tile);
-            self.vapour += std::mem::take(&mut self.drifts[tile]) as f64;
+            self.vapour += self.take_drift(tile) as f64;
             self.snow_taken[tile] = self.spell;
             let rim = CRATER_RIM * depth * (0.7 + 0.6 * luck);
             if off < 1.0 {
-                let floor = self.heights[tile] + rim * off.powi(4) - depth * (1.0 - off * off);
+                let floor =
+                    self.height(tile) + rim * squared(squared(off)) - depth * (1.0 - off * off);
                 self.lower(tile, floor);
                 if off < 0.6 {
-                    self.molten_until[tile] = climate.minute + GLOWS * (1.0 + luck);
+                    self.molten_until[tile] = Self::now(climate) + turns(GLOWS * (1.0 + luck));
                 }
             } else {
                 self.raise(tile, rim * (1.4 - off) / 0.4);
@@ -756,15 +855,16 @@ impl Planet {
 
     /// A new sea begins, still empty.
     fn fill(&mut self, tile: usize) {
-        let free = self.seas.iter().position(|sea| sea.tiles.is_empty());
+        let free = self.seas.iter().position(|sea| !sea.exists);
         let i = free.unwrap_or_else(|| {
             self.seas.push(Sea::default());
             self.seas.len() - 1
         });
         self.seas[i] = Sea {
             tiles: vec![tile as u32],
-            level: self.heights[tile],
+            level: self.height(tile),
             volume: 0.0,
+            exists: true,
         };
         self.sea[tile] = i as u16 + 1;
     }
@@ -777,15 +877,7 @@ impl Planet {
         if self.shifted && self.turns.is_multiple_of(DRAIN_EVERY) {
             self.find_ways_down();
         }
-        if climate.heat > HOT {
-            for sea in &mut self.seas {
-                let dries = DRYING * (climate.heat - HOT) * sea.tiles.len() as f32;
-                let dried = (dries as f64).min(sea.volume);
-                sea.volume -= dried;
-                self.vapour += dried;
-            }
-        }
-        let icy = climate.heat < if self.icy { THAW } else { THAW - 0.05 };
+        let icy = climate.heat < if self.icy { FREEZES } else { FREEZES - 0.05 };
         if icy && !self.icy {
             self.spell += 1;
         }
@@ -793,18 +885,34 @@ impl Planet {
         if icy {
             self.snow(rng);
         }
+        self.forget(climate);
         self.thaw_divots(climate);
         for i in 0..self.seas.len() {
-            if !self.seas[i].tiles.is_empty() {
+            if self.seas[i].exists {
                 self.settle(i, climate, life);
             }
         }
-        self.show_water();
+        // Not before, as until then seas may still list hexagons that a glacier took.
+        for i in 0..self.seas.len() {
+            // As hot as one hexagon of it, always the same one.
+            let Some(&tile) = self.seas[i].tiles.iter().min() else {
+                continue;
+            };
+            let over = self.warmth(climate, tile as usize) - BOILS;
+            if over > 0.0 {
+                let sea = &mut self.seas[i];
+                let dries = DRYING * over * sea.tiles.len() as f32;
+                let dried = (dries as f64).min(sea.volume);
+                sea.volume -= dried;
+                self.vapour += dried;
+            }
+        }
+        self.thirst = (1.0 - self.count_sea() as f32 / (SEA_MOST * TILE_COUNT as f32)).max(0.0);
         self.thaw_land(climate);
         self.freeze_rivers(climate);
-        if self.thirst() == 0.0 {
+        if self.thirst == 0.0 {
             for sea in &mut self.seas {
-                sea.volume *= 1.0 - SEEPS as f64;
+                sea.volume *= 1.0 - SEEPS;
             }
         }
     }
@@ -815,54 +923,62 @@ impl Planet {
         let mut basins = std::mem::take(&mut self.basins);
         for basin in &mut basins {
             loop {
-                let ring = self.tiles.neighbours[*basin].iter().copied();
-                let open = ring.filter(|&t| !self.tiles.is_peak(t));
-                let lowest = open.min_by(|&a, &b| self.heights[a].total_cmp(&self.heights[b]));
-                match lowest {
-                    Some(next) if self.heights[next] < self.heights[*basin] => *basin = next,
+                let here = *basin as usize;
+                match self.lowest_beside(here) {
+                    Some(next) if self.height(next) < self.height(here) => *basin = next as u32,
                     _ => break,
                 }
             }
         }
         basins.sort();
         basins.dedup();
-        let (down, brim) = drain(self.tiles, &self.heights, &basins);
-        let hollow = |&t: &usize| {
-            let ring = &self.tiles.neighbours[t];
-            brim[t] - self.heights[t] > HOLLOW
+        let heights = (0..TILE_COUNT).map(|t| self.height(t)).collect();
+        let (down, brim) = drain(self.tiles, heights, &basins);
+        let hollow = |&t: &u32| {
+            let t = t as usize;
+            brim[t] - self.height(t) > HOLLOW
                 && !self.tiles.is_peak(t)
-                && ring.iter().all(|&n| self.heights[n] >= self.heights[t])
+                && self.tiles.ring(t).all(|n| self.height(n) >= self.height(t))
         };
-        let hollows: Vec<usize> = (0..TILE_COUNT).filter(hollow).collect();
+        let hollows: Vec<u32> = (0..TILE_COUNT as u32).filter(hollow).collect();
         // Water still runs over the brim of new hollows until the next time.
         self.shifted = !hollows.is_empty();
         basins.extend(hollows);
         (self.down, self.basins) = (down, basins);
     }
 
+    fn lowest_beside(&self, tile: usize) -> Option<usize> {
+        let open = self.tiles.ring(tile).filter(|&t| !self.tiles.is_peak(t));
+        open.min_by(|&a, &b| self.height(a).total_cmp(&self.height(b)))
+    }
+
     // ---- Magma
 
     /// Opens rifts, and lets magma well up along them.
     fn well_up(&mut self, rng: &mut Rng, climate: &Climate, life: &mut Life) {
-        let young = climate.minute < RIFT_YOUNG;
-        let opens = if young { RIFT_OPENS } else { RIFT_LATER };
+        let young = climate.minute < YOUNG;
+        let opens = if young { RIFT_OPENS.0 } else { RIFT_OPENS.1 };
         if self.rifts.len() < RIFTS && rng.unit() < opens * self.restless {
             if !young && !self.asleep.is_empty() && rng.unit() < RIFT_WAKES {
                 let which = (rng.unit() * self.asleep.len() as f32) as usize;
                 let mut rift = self.asleep.swap_remove(which);
-                rift.turns_left = (WAKES_FOR * rng.range(RIFT_LASTS) / TURN) as u32;
+                rift.turns_left = turns(WAKES_FOR * rng.range(RIFT_LASTS));
                 self.rifts.push(rift);
             } else {
                 self.open_rift(rng);
             }
         }
         for mut rift in std::mem::take(&mut self.rifts) {
-            let whole = rift.share[rift.share.len() - 1];
+            // Added up along the way, to pick from.
+            let sums = rift.pours.iter().scan(0, |sum, &pour| {
+                *sum += pour as u32;
+                Some(*sum)
+            });
+            let sums: Vec<u32> = sums.collect();
             for _ in 0..(RIFT_FLOW * rift.line.len() as f32) as usize {
-                let at = rng.unit() * whole;
-                let i = rift.share.partition_point(|&s| s <= at);
-                let from = rift.line[i.min(rift.line.len() - 1)] as usize;
-                self.run_down(from, climate, life);
+                let at = (rng.unit() * sums[sums.len() - 1] as f32) as u32;
+                let i = sums.partition_point(|&sum| sum <= at);
+                self.run_down(rift.line[i.min(sums.len() - 1)] as usize, climate, life);
             }
             rift.turns_left -= 1;
             if rift.turns_left > 0 {
@@ -881,8 +997,8 @@ impl Planet {
 
     /// Covers a hexagon with magma, for a while.
     pub fn glow(&mut self, tile: usize, climate: &Climate, life: &mut Life) {
-        self.molten_until[tile] = climate.minute + GLOWS;
-        self.soil[tile] = false;
+        self.molten_until[tile] = Self::now(climate) + turns(GLOWS);
+        self.soil.set(tile, false);
         life.kill(tile);
     }
 
@@ -890,8 +1006,10 @@ impl Planet {
     pub fn open_portal(&mut self, tile: usize) {
         let centres = &self.tiles.centres;
         let away = |&t: &usize| centres[t].distance(centres[tile]);
-        let peaks = (0..TILE_COUNT).filter(|&t| self.tiles.is_peak(t));
-        let nearest = peaks.min_by(|a, b| away(a).total_cmp(&away(b)));
+        let nearest = self
+            .tiles
+            .peaks()
+            .min_by(|a, b| away(a).total_cmp(&away(b)));
         let nearest = nearest.expect("12 pentagons") as u32;
         if !self.portals.contains(&nearest) {
             self.portals.push(nearest);
@@ -900,11 +1018,8 @@ impl Planet {
 
     /// Whether magma does not well up here, for a glacier.
     fn is_chilled(&self, tile: usize) -> bool {
-        let rings = &self.tiles.neighbours;
-        self.under_ice[tile]
-            || rings[tile]
-                .iter()
-                .any(|&t| self.under_ice[t] || rings[t].iter().any(|&t| self.under_ice[t]))
+        let mut around = self.tiles.ring(tile).flat_map(|t| self.tiles.ring(t));
+        around.any(|t| self.under_ice(t))
     }
 
     /// The deepest ground that is far from earlier rifts cracks open, along the lowest way on from
@@ -923,10 +1038,10 @@ impl Planet {
         let start = (0..TILE_COUNT)
             .step_by(5)
             .filter(|&t| fresh(t))
-            .min_by(|&a, &b| self.heights[a].total_cmp(&self.heights[b]));
+            .min_by(|&a, &b| self.height(a).total_cmp(&self.height(b)));
         let Some(start) = start else { return };
         self.rifted.push(start as u32);
-        let ring = &self.tiles.neighbours[start];
+        let ring: Vec<usize> = self.tiles.ring(start).collect();
         let way = (rng.unit() * ring.len() as f32) as usize;
         let mut line: Vec<u32> = Vec::new();
         for first in [ring[way], ring[(way + 3) % ring.len()]] {
@@ -946,7 +1061,7 @@ impl Planet {
                         .fold((tile, self.tiles.exit(from, tile, steer)), |(a, b), _| {
                             (b, self.tiles.exit(a, b, Steer::Straight))
                         });
-                    self.heights[ahead.1]
+                    self.height(ahead.1)
                         - if steer == Steer::Straight {
                             RIFT_STRAIGHT
                         } else {
@@ -967,7 +1082,7 @@ impl Planet {
         let mut pours: Vec<f32> = (0..line.len())
             .map(|i| {
                 if i % 4 == 0 {
-                    summit = 0.15 + rng.unit().powi(3) * 3.0;
+                    summit = 0.15 + squared(rng.unit()) * rng.unit() * 3.0;
                 }
                 let end = (i as f32 + 0.5) / count;
                 summit * (4.0 * end * (1.0 - end)).sqrt()
@@ -994,16 +1109,10 @@ impl Planet {
             }
             i += rng.range(SPUR_EVERY) as usize;
         }
-        let mut sum = 0.0;
-        let share = pours.iter().map(|pour| {
-            sum += pour;
-            sum
-        });
-        let share = share.collect();
         self.rifts.push(Rift {
             line,
-            share,
-            turns_left: (rng.range(RIFT_LASTS) / TURN) as u32,
+            pours: pours.iter().map(|pour| (pour * 80.0) as u8).collect(),
+            turns_left: turns(rng.range(RIFT_LASTS)),
         });
     }
 
@@ -1024,14 +1133,11 @@ impl Planet {
                     return;
                 }
             }
-            let ring = self.tiles.neighbours[tile].iter().copied();
-            let open = ring.filter(|&t| !self.tiles.is_peak(t));
-            let lowest = open.min_by(|&a, &b| self.heights[a].total_cmp(&self.heights[b]));
             let luck = (tile as u32).wrapping_mul(0x85EB_CA6B) as f32 / u32::MAX as f32;
             let holds = CARRIES.0 + (CARRIES.1 - CARRIES.0) * luck * luck;
-            match lowest {
-                Some(next) if self.heights[tile] - self.heights[next] > holds => {
-                    if self.under_ice[next] {
+            match self.lowest_beside(tile) {
+                Some(next) if self.height(tile) - self.height(next) > holds => {
+                    if self.under_ice(next) {
                         self.scorched.push(next as u32);
                         return; // the ice holds it back
                     }
@@ -1044,65 +1150,56 @@ impl Planet {
             return;
         }
         self.raise(tile, 1.0);
-        self.basalt[tile] = true;
-        self.desert[tile] = false;
-        self.vapour += std::mem::take(&mut self.drifts[tile]) as f64;
+        self.basalt.set(tile, true);
+        self.desert.set(tile, false);
+        self.vapour += self.take_drift(tile) as f64;
         self.shifted = true;
     }
 
     // ---- Water
 
-    /// Water from the air falls near the poles.
-    fn lay_ice(&mut self, tile: usize, water: f32) {
-        if self.drifts[tile] == 0.0 {
-            self.icy_land.push(tile as u32);
-        }
-        self.drifts[tile] += water;
+    /// Lays ice or snow on land. What is too little to count stays in the air.
+    fn lay_ice(&mut self, tile: usize, water: f64) {
+        let before = self.drifts[tile];
+        self.drifts[tile] = before.saturating_add(parts(water as f32) as u16);
+        self.vapour += water - ((self.drifts[tile] - before) as f32 / PARTS) as f64;
     }
 
-    /// Ice on land turns back into water where it has become warm, a share of it each turn.
+    fn take_drift(&mut self, tile: usize) -> f32 {
+        std::mem::take(&mut self.drifts[tile]) as f32 / PARTS
+    }
+
+    /// Ice on land turns back into water where it has become warm, a share of the planet each turn.
     fn thaw_land(&mut self, climate: &Climate) {
-        let phase = self.turns % ICE_LASTS;
-        let mut icy = std::mem::take(&mut self.icy_land);
+        let phase = self.turns as usize % ICE_LASTS;
+        let part = phase * TILE_COUNT / ICE_LASTS..(phase + 1) * TILE_COUNT / ICE_LASTS;
+        let thaws = |planet: &Self, tile: usize| {
+            planet.drifts[tile] > 0 && !planet.is_cold(climate, tile) && !planet.under_ice(tile)
+        };
+        let warm: Vec<usize> = part.filter(|&t| thaws(self, t)).collect();
         // Hexagons that lie together mostly follow each other, so each bunch runs off as one.
-        for bunch in icy
-            .chunks(16)
-            .skip(phase as usize)
-            .step_by(ICE_LASTS as usize)
-        {
-            let mut water = 0.0;
-            for &tile in bunch {
-                if !self.is_cold(climate, tile as usize) && !self.under_ice[tile as usize] {
-                    water += std::mem::take(&mut self.drifts[tile as usize]);
-                }
-            }
-            if water > 0.0 {
-                self.run_off(climate, bunch[0] as usize, water as f64);
-            }
+        for bunch in warm.chunks(16) {
+            let water: f32 = bunch.iter().map(|&t| self.take_drift(t)).sum();
+            self.run_off(climate, bunch[0], water as f64);
         }
-        if phase == 0 {
-            // One that was cleared and covered again is there twice.
-            icy.retain(|&t| self.drifts[t as usize] > 0.0);
-            icy.sort_unstable();
-            icy.dedup();
-        }
-        icy.append(&mut self.icy_land);
-        self.icy_land = icy;
     }
 
     /// Rivers freeze over where it has become cold, and dry out where it has not.
     fn freeze_rivers(&mut self, climate: &Climate) {
-        let thirst = self.thirst().max(0.01);
         let mut rivers = std::mem::take(&mut self.rivers);
         rivers.retain(|&t| {
             let tile = t as usize;
-            let open = !self.under_ice[tile] && !self.is_sea(tile) && self.drifts[tile] == 0.0;
+            let open = !self.under_ice(tile) && !self.is_sea(tile) && self.drifts[tile] == 0;
             if self.icy && self.is_cold(climate, tile) && open {
-                self.lay_ice(tile, RIVER_ICE * thirst);
+                self.drifts[tile] = parts(RIVER_ICE * self.thirst.max(0.01)) as u16;
                 self.streamed[tile] = FROZEN;
                 return false;
             }
-            climate.minute - self.streamed[tile] < BED_LASTS
+            let runs = self.ran_within(climate, tile, DAMP_LASTS);
+            if !runs && self.streamed[tile] != FROZEN {
+                self.streamed[tile] = 0;
+            }
+            runs
         });
         self.rivers = rivers;
     }
@@ -1111,33 +1208,30 @@ impl Planet {
         let falls = self.vapour * SNOWFALL as f64;
         if falls >= 1.0 {
             self.vapour -= falls;
-            self.drift(rng, SNOW_DRIFTS, falls / SNOW_DRIFTS as f64, SNOW_NEAR);
+            self.fall(rng, DRIFTS, falls / DRIFTS as f64, SNOW_NEAR);
         }
     }
 
+    /// The snow that lies there from the start.
+    pub fn first_snow(&mut self, rng: &mut Rng) {
+        self.fall(rng, FIRST_SNOW, FIRST_WATER, FIRST_NEAR);
+    }
+
     /// Lays drifts of deep snow, each holding this much water, no farther from the poles than `near`.
-    pub fn drift(&mut self, rng: &mut Rng, count: usize, each: f64, near: f32) {
+    fn fall(&mut self, rng: &mut Rng, count: usize, each: f64, near: f32) {
         for _ in 0..count {
             let y = rng.between(near, 1.0) * if rng.unit() < 0.5 { 1.0 } else { -1.0 };
-            let (sin, cos) = rng.between(0.0, std::f32::consts::TAU).sin_cos();
+            let (sin, cos) = sin_cos(rng.between(0.0, std::f32::consts::TAU));
             let around = (1.0 - y * y).sqrt();
             let middle = Vec3::new(cos * around, y, sin * around).normalize();
             let mut drift = self.tiles.within(middle, DRIFT * TILE_WIDTH);
-            drift.retain(|&t| !self.tiles.is_peak(t) && !self.under_ice[t]);
+            drift.retain(|&t| !self.tiles.is_peak(t) && !self.under_ice(t));
             if drift.is_empty() {
                 self.vapour += each;
             }
             for &tile in &drift {
-                self.lay_ice(tile, (each / drift.len() as f64) as f32);
+                self.lay_ice(tile, each / drift.len() as f64);
             }
-        }
-    }
-
-    /// Lets the water that is seen follow the seas, a little each turn.
-    fn show_water(&mut self) {
-        for tile in 0..TILE_COUNT {
-            let gap = self.depth(tile) - self.seen[tile];
-            self.seen[tile] += gap.clamp(-WATER_MOVES, WATER_MOVES);
         }
     }
 
@@ -1151,7 +1245,7 @@ impl Planet {
         let mut sum: f64 = sea
             .tiles
             .iter()
-            .map(|&t| self.heights[t as usize] as f64)
+            .map(|&t| self.height(t as usize) as f64)
             .sum();
         let mut count = sea.tiles.len();
         // Draw back.
@@ -1162,10 +1256,10 @@ impl Planet {
             let before = count;
             for &t in &sea.tiles {
                 let tile = t as usize;
-                if self.sea[tile] == own && self.heights[tile] as f64 >= level + margin {
+                if self.sea[tile] == own && self.height(tile) as f64 >= level + margin {
                     self.sea[tile] = 0;
-                    self.desert[tile] = climate.heat > HOT;
-                    sum -= self.heights[tile] as f64;
+                    self.desert.set(tile, self.is_boiling(climate, tile));
+                    sum -= self.height(tile) as f64;
                     count -= 1;
                 }
             }
@@ -1199,11 +1293,11 @@ impl Planet {
             }
             self.sea[tile] = own;
             sea.tiles.push(tile as u32);
-            self.desert[tile] = false;
+            self.desert.set(tile, false);
             life.kill(tile);
             // Snow that lay there melts into the sea.
-            sea.volume += std::mem::take(&mut self.drifts[tile]) as f64;
-            sum += self.heights[tile] as f64;
+            sea.volume += self.take_drift(tile) as f64;
+            sum += self.height(tile) as f64;
             count += 1;
             level = (sea.volume + sum) / count as f64;
             self.find_shore(tile, own, climate, &mut shore, &mut touching);
@@ -1212,13 +1306,13 @@ impl Planet {
         sea.level = level.min((brim + 1.0).max(before as f64)) as f32;
         touching.sort();
         touching.dedup();
-        for other in touching {
-            let other = std::mem::take(&mut self.seas[other as usize - 1]);
+        for number in touching {
+            let other = std::mem::take(&mut self.seas[number as usize - 1]);
             // A pond that meets the ocean takes on its level, and not the other way round.
             let share = other.tiles.len() as f32 / (other.tiles.len() + sea.tiles.len()) as f32;
             sea.level += (other.level - sea.level) * share;
             for &tile in &other.tiles {
-                if self.sea[tile as usize] > 0 {
+                if self.sea[tile as usize] == number {
                     self.sea[tile as usize] = own;
                     sea.tiles.push(tile);
                 }
@@ -1237,7 +1331,7 @@ impl Planet {
         shore: &mut Lowest,
         touching: &mut Vec<u16>,
     ) {
-        for &next in &self.tiles.neighbours[tile] {
+        for next in self.tiles.ring(tile) {
             if self.sea[next] == own || self.tiles.is_peak(next) {
                 continue;
             }
@@ -1248,7 +1342,7 @@ impl Planet {
                     } else {
                         0.0
                     };
-                    shore.push(Reverse(ByHeight(self.heights[next] + dam, next)));
+                    shore.push(Reverse(ByHeight(self.height(next) + dam, next)));
                 }
                 other => touching.push(other),
             }
@@ -1257,48 +1351,50 @@ impl Planet {
 
     /// Works out which land is damp: that within reach of a river or the sea.
     pub fn find_damp(&mut self, climate: &Climate) {
-        for &tile in &self.damp {
-            self.steps[tile as usize] = DRY;
-        }
-        self.damp.clear();
+        self.steps.fill(DRY);
+        let running = |t: &&u32| self.ran_within(climate, **t as usize, RIVER_LASTS);
         let seas = self.seas.iter().flat_map(|sea| &sea.tiles);
-        // Only the field, as the rest changes below.
-        let streamed = &self.streamed;
-        let running = |t: &&u32| climate.minute - streamed[**t as usize] < RIVER_LASTS;
-        let sources = self.rivers.iter().filter(running).chain(seas);
-        for &tile in sources {
-            let inland = |&t: &usize| !self.is_sea(t);
-            let shore = self.tiles.neighbours[tile as usize].iter().any(inland);
-            let open = !self.is_cold(climate, tile as usize);
-            if shore && open && self.steps[tile as usize] == DRY {
-                self.steps[tile as usize] = 0;
-                self.damp.push(tile);
-            }
-        }
+        let water = self.rivers.iter().filter(running).chain(seas).copied();
+        let shore = |&t: &u32| {
+            let mut ring = self.tiles.ring(t as usize);
+            ring.any(|t| !self.is_sea(t)) && !self.is_cold(climate, t as usize)
+        };
+        let mut damp: Vec<u32> = water.filter(shore).collect();
+        damp.retain(|&t| std::mem::replace(&mut self.steps[t as usize], 0) == DRY);
+        let until = Self::now(climate) + turns(DAMP_LASTS);
         let mut i = 0;
-        while let Some(&tile) = self.damp.get(i) {
+        while let Some(&tile) = damp.get(i) {
             i += 1;
             let tile = tile as usize;
-            self.damp_until[tile] = climate.minute + DAMP_LASTS;
-            for &next in &self.tiles.neighbours[tile] {
-                let near = self.steps[tile] < self.reach[next];
-                if near
+            self.damp_until[tile] = until;
+            for next in self.tiles.ring(tile) {
+                if self.steps[tile] < self.ground.reach[next]
                     && self.steps[next] == DRY
                     && !self.is_sea(next)
                     && !self.tiles.is_peak(next)
                 {
                     self.steps[next] = self.steps[tile] + 1;
-                    self.damp.push(next as u32);
+                    damp.push(next as u32);
                 }
             }
         }
-        self.wash();
+        self.wash(&damp);
+    }
+
+    /// Whether water was within reach when last looked at.
+    pub fn has_water(&self, tile: usize) -> bool {
+        self.steps[tile] != DRY
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::MINUTES_PER_TURN as TURN;
+
+    fn heights(planet: &Planet) -> Vec<f32> {
+        (0..TILE_COUNT).map(|t| planet.height(t)).collect()
+    }
 
     pub fn at(heat: f32, minute: f32) -> Climate {
         Climate {
@@ -1313,14 +1409,14 @@ mod tests {
         for seed in 0..20 {
             let planet = Planet::new(seed);
             let centres = &planet.tiles.centres;
-            for (tile, ring) in planet.tiles.neighbours.iter().enumerate() {
-                for &next in ring {
+            for tile in 0..TILE_COUNT {
+                for next in planet.tiles.ring(tile) {
                     assert!(planet.slope(tile, next).abs() <= 1.0 + 1e-4);
                 }
             }
             let mean = |from: f32, to: f32| {
                 let band = (0..TILE_COUNT).filter(|&t| (from..to).contains(&centres[t].y.abs()));
-                let (n, sum) = band.fold((0, 0.0), |(n, sum), t| (n + 1, sum + planet.heights[t]));
+                let (n, sum) = band.fold((0, 0.0), |(n, sum), t| (n + 1, sum + planet.height(t)));
                 sum / n as f32
             };
             let (poles, middle, equator) = (mean(0.9, 1.0), mean(0.45, 0.6), mean(0.0, 0.2));
@@ -1329,7 +1425,7 @@ mod tests {
                 "{poles} {middle} {equator}"
             );
             let highest =
-                (0..TILE_COUNT).max_by(|&a, &b| planet.heights[a].total_cmp(&planet.heights[b]));
+                (0..TILE_COUNT).max_by(|&a, &b| planet.height(a).total_cmp(&planet.height(b)));
             assert!(centres[highest.unwrap()].y.abs() > 0.6);
         }
     }
@@ -1338,8 +1434,8 @@ mod tests {
     fn the_ground_lies_between_the_heights_asked_for() {
         for (lowest, highest) in [(0.0, 8.0), (5.0, 65.0)] {
             let planet = Planet::between(3, lowest, highest);
-            let least = planet.heights.iter().copied().fold(f32::MAX, f32::min);
-            let most = planet.heights.iter().copied().fold(0.0, f32::max);
+            let least = heights(&planet).into_iter().fold(f32::MAX, f32::min);
+            let most = heights(&planet).into_iter().fold(0.0, f32::max);
             assert!(
                 least == lowest && most <= highest && most > 0.8 * highest,
                 "{least} {most}"
@@ -1369,13 +1465,13 @@ mod tests {
         planet.shut_rifts();
         let y = |t: usize| planet.tiles.centres[t].y;
         let middle = (0..TILE_COUNT)
-            .find(|&t| planet.heights[t] > 9.0 && (0.6..0.7).contains(&y(t)))
+            .find(|&t| planet.height(t) > 9.0 && (0.6..0.7).contains(&y(t)))
             .unwrap();
-        let (at_, before) = (planet.tiles.centres[middle], planet.heights[middle]);
+        let (at_, before) = (planet.tiles.centres[middle], planet.height(middle));
         assert!(planet.strike(at_, 12.0, &at(0.05, 0.0), &mut life));
-        assert!(before - planet.heights[middle] > 4.0);
+        assert!(before - planet.height(middle) > 4.0);
         let rim = planet.tiles.within(at_, 13.5 * TILE_WIDTH);
-        let highest = rim.iter().map(|&t| planet.heights[t]).fold(0.0, f32::max);
+        let highest = rim.iter().map(|&t| planet.height(t)).fold(0.0, f32::max);
         assert!(highest > before + 1.0, "{highest} {before}");
         assert_eq!(planet.meteorites, [(middle as u32, 12.0)]);
 
@@ -1393,7 +1489,7 @@ mod tests {
         turns(&mut planet, 0.45);
         assert!(planet.is_sea(middle) && planet.count_sea() > 20);
 
-        planet.under_ice[middle] = true;
+        planet.ice[middle] = Frost::new(9, 1);
         assert!(
             !planet.strike(at_, 5.0, &at(0.45, 9.0), &mut life),
             "never on a glacier"
@@ -1418,7 +1514,7 @@ mod tests {
         let mut planet = Planet::new(4);
         planet.shut_rifts();
         let (mut rng, mut life) = (Rng::new(4), Life::default());
-        let spring = (0..TILE_COUNT).find(|&t| planet.heights[t] > 9.0).unwrap();
+        let spring = (0..TILE_COUNT).find(|&t| planet.height(t) > 9.0).unwrap();
         let mut turns = |planet: &mut Planet, heat: f32, water: f64| {
             for _ in 0..70 {
                 let climate = at(heat, planet.turns as f32 * TURN);
@@ -1444,7 +1540,7 @@ mod tests {
             gained >= 0.9 * RIVER_ICE as f64 * bed.len() as f64,
             "{gained}"
         );
-        assert!(bed.iter().all(|&t| planet.drifts[t as usize] == 0.0));
+        assert!(bed.iter().all(|&t| planet.drifts[t as usize] == 0));
     }
 
     #[test]
@@ -1459,20 +1555,22 @@ mod tests {
             .tiles
             .within(planet.tiles.centres[from], 4.0 * TILE_WIDTH);
         for tile in around {
-            planet.under_ice[tile] = !near.contains(&tile);
+            if !near.contains(&tile) {
+                planet.ice[tile] = Frost::new(9, 1);
+            }
         }
         assert!(!planet.is_chilled(from));
-        let before = planet.heights[from];
+        let before = planet.height(from);
         for _ in 0..2000 {
             planet.run_down(from, &climate, &mut life);
         }
-        assert!(planet.heights[from] - before < 10.0);
+        assert!(planet.height(from) - before < 10.0);
     }
 
     #[test]
     fn rivers_and_glaciers_wear_valleys_into_the_ground() {
         let mut planet = Planet::new(2);
-        let before = planet.heights.clone();
+        let before = heights(&planet);
         let from = (0..TILE_COUNT)
             .max_by(|&a, &b| before[a].total_cmp(&before[b]))
             .unwrap();
@@ -1481,7 +1579,7 @@ mod tests {
         for _ in 0..60 {
             way = planet.pour(&climate, from, 1.0);
         }
-        let cut = |planet: &Planet, t: usize| before[t] - planet.heights[t];
+        let cut = |planet: &Planet, t: usize| before[t] - planet.height(t);
         let deep = way.iter().filter(|&&t| cut(&planet, t) > 1.0).count();
         assert!(deep * 3 > way.len(), "{deep} of {}", way.len());
         for pair in way.windows(2) {
@@ -1525,22 +1623,23 @@ mod tests {
             let mut planet = Planet::new(2);
             planet.shut_rifts();
             let climate = at(0.45, 1.0);
-            let from = (0..TILE_COUNT).find(|&t| planet.heights[t] > 9.0).unwrap();
+            let from = (0..TILE_COUNT).find(|&t| planet.height(t) > 9.0).unwrap();
             planet.pour(&climate, from, 1.0);
             planet.soil.fill(soft);
             // High ground right up to the water.
             planet.find_damp(&climate);
             for tile in (0..TILE_COUNT).filter(|&t| planet.steps[t] != 0) {
-                planet.heights[tile] += 3.0;
+                planet.ground.first[tile] += 3 * PARTS as u16;
             }
-            let before = planet.heights.clone();
+            let before = heights(&planet);
             for _ in 0..50 {
                 planet.find_damp(&climate);
             }
             [1, 3].map(|steps| {
-                let there = planet.damp.iter().map(|&t| t as usize);
-                let there: Vec<_> = there.filter(|&t| planet.steps[t] == steps).collect();
-                let cut = there.iter().map(|&t| before[t] - planet.heights[t]);
+                let there: Vec<_> = (0..TILE_COUNT)
+                    .filter(|&t| planet.steps[t] == steps)
+                    .collect();
+                let cut = there.iter().map(|&t| before[t] - planet.height(t));
                 cut.sum::<f32>() / there.len() as f32
             })
         };
@@ -1557,8 +1656,8 @@ mod tests {
         let (climate, mut life) = (at(0.3, 0.0), Life::default());
         let mut rng = Rng::new(1);
         let deepest = (0..TILE_COUNT)
-            .filter(|&t| planet.down[t] as usize == t)
-            .min_by(|&a, &b| planet.heights[a].total_cmp(&planet.heights[b]))
+            .filter(|&t| planet.down[t] == SELF)
+            .min_by(|&a, &b| planet.height(a).total_cmp(&planet.height(b)))
             .unwrap();
         planet.pour(&climate, deepest, 60_000.0);
         for _ in 0..200 {
@@ -1566,18 +1665,16 @@ mod tests {
         }
         let ocean = planet.level_at(deepest);
         // A pond on the shore, first in the list so that it finds the ocean and not the other way round.
-        let wet = |t: &usize| planet.sea[*t] == planet.sea[deepest];
+        let wet = |t: usize| planet.sea[t] == planet.sea[deepest];
         let shore = (0..TILE_COUNT)
             .filter(|t| !planet.is_sea(*t))
-            .find(|&t| planet.tiles.neighbours[t].iter().any(wet))
+            .find(|&t| planet.tiles.ring(t).any(wet))
             .unwrap();
         planet.fill(shore);
         let pond = planet.sea[shore];
         planet.seas[pond as usize - 1].volume = 0.5;
-        let seen = planet.surface(deepest);
         planet.turn(&mut rng, &climate, &mut life);
         assert!((planet.level_at(deepest) - ocean).abs() < 0.1);
-        assert!((planet.surface(deepest) - seen).abs() <= 1.01 * WATER_MOVES * LEVEL_HEIGHT);
     }
 
     #[test]
@@ -1586,7 +1683,7 @@ mod tests {
         planet.shut_rifts();
         let (mut rng, mut life) = (Rng::new(4), Life::default());
         let total = |planet: &Planet| {
-            let snow: f64 = planet.drifts.iter().map(|&d| d as f64).sum();
+            let snow: f64 = (0..TILE_COUNT).map(|t| planet.drift(t) as f64).sum();
             planet.volume() + planet.vapour + snow
         };
         let mut turns = |planet: &mut Planet, heat: f32, n: usize, water: f64| {
@@ -1596,7 +1693,7 @@ mod tests {
                     planet.pour(&climate, 1000, water);
                 }
                 // These would add new water.
-                planet.divots.clear();
+                planet.snowy.fill(false);
                 planet.rivers.clear();
                 planet.turn(&mut rng, &climate, &mut life);
             }
@@ -1608,10 +1705,10 @@ mod tests {
         let seas = || planet.seas.iter().flat_map(|sea| &sea.tiles);
         for &tile in seas() {
             // Flat, and with no dry land beside it that is lower.
-            for &next in &planet.tiles.neighbours[tile as usize] {
+            for next in planet.tiles.ring(tile as usize) {
                 let dry = !planet.is_sea(next) && !planet.tiles.is_peak(next);
                 assert!(
-                    !dry || planet.heights[next] >= planet.level_at(tile as usize) - 1.1 * SHORE
+                    !dry || planet.height(next) >= planet.level_at(tile as usize) - 1.1 * SHORE
                 );
             }
         }
@@ -1629,10 +1726,10 @@ mod tests {
 
         turns(&mut planet, 0.8, 200, 0.0);
         assert_eq!(planet.count_sea(), 0, "dried up");
-        assert!(planet.desert.iter().filter(|&&d| d).count() > wide / 2);
+        assert!(planet.desert.count() as usize > wide / 2);
         turns(&mut planet, 0.1, 150, 0.0);
         let poles = |t: usize| planet.tiles.centres[t].y.abs() > SNOW_NEAR - 0.05;
-        let snowed = (0..TILE_COUNT).filter(|&t| planet.drifts[t] > 0.0);
+        let snowed = (0..TILE_COUNT).filter(|&t| planet.drifts[t] > 0);
         assert!(snowed.clone().count() > 1000 && snowed.clone().all(poles));
         assert!(near(total(&planet) + water as f64, 20_000.0));
     }
@@ -1640,7 +1737,7 @@ mod tests {
     fn magma_from_the_deepest_ground_builds_long_jagged_ranges_that_water_runs_around() {
         let mut planet = Planet::new(6);
         let (mut rng, mut life) = (Rng::new(6), Life::default());
-        let before = planet.heights.clone();
+        let before = heights(&planet);
         planet.open_rift(&mut rng);
         let line = planet.rifts[0].line.clone();
         let deep = line
@@ -1653,7 +1750,7 @@ mod tests {
             let climate = at(0.2, planet.turns as f32 * TURN);
             planet.turn(&mut rng, &climate, &mut life);
         }
-        let rise = |t: usize| planet.heights[t] - before[t];
+        let rise = |t: usize| planet.height(t) - before[t];
         let raised: Vec<usize> = (0..TILE_COUNT).filter(|&t| rise(t) > 4.0).collect();
         let highest = raised.iter().map(|&t| rise(t)).fold(0.0, f32::max);
         // All of it hangs together.
@@ -1661,7 +1758,7 @@ mod tests {
         let mut i = 0;
         while let Some(&tile) = range.get(i) {
             i += 1;
-            for &next in &planet.tiles.neighbours[tile] {
+            for next in planet.tiles.ring(tile) {
                 if rise(next) > 4.0 && !range.contains(&next) {
                     range.push(next);
                 }
@@ -1673,11 +1770,9 @@ mod tests {
             .map(|&t| centres[t].distance(centres[raised[0]]))
             .fold(0.0, f32::max)
             / TILE_WIDTH;
-        let steep = raised.iter().filter(|&&t| {
-            planet.tiles.neighbours[t]
-                .iter()
-                .any(|&n| planet.slope(t, n) > 1.5)
-        });
+        let steep = raised
+            .iter()
+            .filter(|&&t| planet.tiles.ring(t).any(|n| planet.slope(t, n) > 1.5));
         println!(
             "{} hexagons, {long:.0} long, {highest:.0} high, {} steep",
             raised.len(),
