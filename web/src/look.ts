@@ -18,7 +18,7 @@ export function readMeteorites(game: Game) {
   const list = game.meteorites();
   return Array.from({ length: list.length / 5 }, (_, i) => {
     const speeds = list[i * 5 + 4] > 0;
-    return { pos: new Vector3().fromArray(list, i * 5), radius: list[i * 5 + 3], color: ROCKS[speeds ? 0 : 1], sign: speeds ? "⚡" : "⬢" };
+    return { pos: new Vector3().fromArray(list, i * 5), radius: list[i * 5 + 3], color: ROCKS[speeds ? 0 : 1], sign: speeds ? "↯" : "⬢" };
   });
 }
 

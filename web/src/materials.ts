@@ -204,6 +204,23 @@ export function landMaterial(): THREE.Material {
         wet = isCover(here, ${cover("sea")}) || isCover(here, ${cover("deep sea")}) || isCover(here, ${cover("river")}) ? 1.0 : 0.0;
         lava = isCover(here, ${cover("magma")}) ? mix(0.7, smoothstep(0.34, 0.6, layered(p * 0.9 + time * 0.05)), close) : 0.0;
         int own = share.x >= max(share.y, share.z) ? ids[0] : share.y >= share.z ? ids[1] : ids[2];
+        // Erosion leaves a feathered edge in soil and sand. Ice cuts are broken
+        // and angular; noise stays tied to the hex, so it never crawls.
+        int kind = int(here.r + 0.5);
+        int other = int(near[0].r + 0.5);
+        if (own == ids[0]) other = int(near[share.y > share.z ? 1 : 2].r + 0.5);
+        else if (own == ids[1]) other = int(near[share.x > share.z ? 0 : 2].r + 0.5);
+        else other = int(near[share.x > share.y ? 0 : 1].r + 0.5);
+        bool iceEdge = kind == ${cover("glacier")} || kind == ${cover("ice sheet")} || kind == ${cover("deep snow")} ||
+                       other == ${cover("glacier")} || other == ${cover("ice sheet")} || other == ${cover("deep snow")};
+        bool fineEdge = kind == ${cover("desert")} || kind == ${cover("snow")} || other == ${cover("desert")} || other == ${cover("snow")};
+        bool soilEdge = kind == ${cover("grass")} || kind == ${cover("forest")} || kind == ${cover("farm")} ||
+                        other == ${cover("grass")} || other == ${cover("forest")} || other == ${cover("farm")};
+        float edgeNoise = noise(p * 8.0 + vec3(float(own % 31), float(other % 29), 0.0));
+        float edge = iceEdge ? smoothstep(0.78 + (edgeNoise - 0.5) * 0.28, 0.97 + (edgeNoise - 0.5) * 0.28, line)
+                             : fineEdge ? 0.3 * smoothstep(0.72, 0.99, line)
+                             : soilEdge ? 0.55 * smoothstep(0.68, 0.98, line) : line;
+        line = mix(line, edge, close);
         // Neighbours differ a little, so that wide plains do not look flat.
         c *= 1.0 + (1.0 - wet) * 0.1 * (hash(vec3(float(own % 971), 1.0, 2.0)) - 0.5);
         if (isCover(here, ${cover("forest")})) c *= mix(1.0, 0.6 + 0.8 * noise(p * 7.0), close);

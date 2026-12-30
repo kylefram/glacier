@@ -27,7 +27,9 @@ function block(): THREE.BufferGeometry {
   return shape;
 }
 
-const THICK = (widths: number) => 0.5 + 0.17 * Math.min(widths, 12);
+// Each frozen hex stands as a two-level cliff above the ground. Wide glaciers
+// gain a little extra height without changing the crisp, block-like profile.
+const THICK = (widths: number) => 2 + 0.04 * Math.min(widths, 12);
 const DRAWN = number("view", "ICE_DRAWN");
 const TINTS = ["#ffffff", text("view", "RIVAL"), text("view", "DEAD")].map((color) => new THREE.Color(color));
 

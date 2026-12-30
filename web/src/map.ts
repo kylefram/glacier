@@ -4,6 +4,23 @@ import type { Game } from "../pkg/sim.js";
 import type { Board } from "./board";
 import { FROST, FROSTED, HIGH, LEVELS, LOW, PATH, readMeteorites, readRivals, signOf } from "./look";
 
+const MAP_SIZE = 300;
+let mapDirections: Float32Array | undefined;
+function directionsForMap() {
+  if (mapDirections) return mapDirections;
+  const dirs = mapDirections = new Float32Array(MAP_SIZE * MAP_SIZE * 3);
+  for (let i = 0; i < MAP_SIZE * MAP_SIZE; i++) {
+    const x = ((i % MAP_SIZE) + 0.5) / MAP_SIZE * 2 - 1;
+    const y = 1 - ((Math.floor(i / MAP_SIZE) + 0.5) / MAP_SIZE) * 2;
+    const far = Math.min(x * x + y * y, 1);
+    const spread = 2 * Math.sqrt(1 - far);
+    dirs[i * 3] = x * spread;
+    dirs[i * 3 + 1] = y * spread;
+    dirs[i * 3 + 2] = 1 - 2 * far;
+  }
+  return dirs;
+}
+
 /** The view the map is drawn for: the glacier in the middle, travelling up. */
 interface Frame { at: Vector3; ahead: Vector3; right: Vector3 }
 
@@ -15,31 +32,19 @@ function toMap(d: Vector3, { at, ahead, right }: Frame): [number, number] {
   return [x * scale, y * scale];
 }
 
-/** The direction at a place on the map: how far right, ahead and up it is for the glacier. */
-function fromMap(x: number, y: number): Vector3 {
-  const far = Math.min(x * x + y * y, 1);
-  const spread = 2 * Math.sqrt(1 - far);
-  return new Vector3(x * spread, y * spread, 1 - 2 * far);
-}
-
 /** The whole planet at a glance, turned the way the glacier travels. */
 export class PlanetMap {
   private ctx: CanvasRenderingContext2D;
   private land = document.createElement("canvas");
   /** The direction of each pixel for the glacier, and which hexagon that is. */
-  private directions: Float32Array;
+  private directions = directionsForMap();
   private tiles: Uint32Array = new Uint32Array();
   private frame: Frame = { at: new Vector3(), ahead: new Vector3(), right: new Vector3() };
   private painted = -1;
 
   constructor(private canvas: HTMLCanvasElement, private game: Game, private board: Board) {
     this.ctx = canvas.getContext("2d")!;
-    const { width } = canvas;
-    this.land.width = this.land.height = width;
-    this.directions = new Float32Array(width * width * 3);
-    for (let i = 0; i < width * width; i++) {
-      fromMap((((i % width) + 0.5) / width) * 2 - 1, 1 - ((Math.floor(i / width) + 0.5) / width) * 2).toArray(this.directions, i * 3);
-    }
+    this.land.width = this.land.height = MAP_SIZE;
   }
 
   /** Turns the map once the glacier has moved or turned enough to see. */
