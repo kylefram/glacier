@@ -4,10 +4,8 @@
 //!
 //! A log ends with the save of each game: its ticks and clicks, for localStorage in the browser.
 
-use glam::Vec3;
 use sim::climate::HOT;
-use sim::params::food::{FRESH_SNOW, ICE, LIFE};
-use sim::planet::Cover;
+use sim::rival::choose;
 use sim::tiles::TILE_WIDTH;
 use sim::{Game, REAL_SECONDS_PER_TICK, Rng};
 
@@ -28,8 +26,9 @@ struct Story {
     end: &'static str,
     /// When it first gained, was 2, 5, 10, 20 and 30 wide.
     wide: [Option<f32>; 6],
-    /// When there was first a river, a sea of 300 hexagons, 100 of forest, a city, and a range.
-    seen: [Option<f32>; 5],
+    /// When there was first a river, a sea of 300 hexagons, 100 of forest, a herd, a town, a road, a
+    /// city, a metropolis, a city of the future, and a range.
+    seen: [Option<f32>; 10],
     /// Longest stretch without gaining, and longest nearly at a standstill, in minutes.
     dull: f32,
     still: f32,
@@ -40,61 +39,13 @@ struct Story {
     slowest: f32,
     /// Ticks that took more than 8 ms, for each 1000.
     slow: f32,
-}
-
-/// Mass on a hexagon.
-fn food(game: &Game, tile: usize) -> f32 {
-    let (planet, climate) = (&game.planet, &game.climate);
-    if planet.under_ice[tile] {
-        return 0.0;
-    }
-    if planet.is_molten(climate, tile) {
-        return -1.0;
-    }
-    let ground = match planet.cover(climate, tile) {
-        Cover::Snow => FRESH_SNOW,
-        Cover::IceSheet => ICE * planet.depth(tile).min(1.0),
-        Cover::DeepSnow => ICE * planet.drifts[tile].min(1.0),
-        _ => 0.0,
-    };
-    let stage = game.life.stage[tile] as usize;
-    ground + if stage > 0 { LIFE[stage - 1] } else { 0.0 }
-}
-
-fn choose(game: &Game, player: Player, rng: &mut Rng) -> usize {
-    let (g, tiles) = (&game.glacier, game.planet.tiles);
-    let (wait, heat) = game.sun.forecast(game.minute());
-    let (east, north) = {
-        let north = Vec3::Y.reject_from_normalized(g.pos).normalize();
-        (north.cross(g.pos), north)
-    };
-    let pole = g.pos.y.signum();
-    // Minutes home to the ice at a steady pace, with some to spare, against those until the heat.
-    let home = 1.4 * (0.93f32.asin() - g.pos.y.abs().asin()).max(0.0) / 0.24;
-    let hot_soon = heat > 0.5 && home > wait;
-    let hot_now = game.climate.heat > 0.45 && heat > 0.35;
-    let retreat = player == Player::Careful && home > 0.0 && (hot_soon || hot_now);
-    let mut best = (f32::MIN, g.tile);
-    for i in 0..20 {
-        let angle = (i as f32 + rng.unit()) / 20.0 * std::f32::consts::TAU;
-        let way = east * angle.cos() + north * angle.sin();
-        // Behind lies its own body.
-        if way.dot(g.heading) < -0.5 {
-            continue;
-        }
-        for far in [14.0, 28.0] {
-            let at = |d: f32| tiles.at((g.pos + way * d * TILE_WIDTH).normalize());
-            let steps = (1..=7).map(|k| food(game, at(far * k as f32 / 7.0)));
-            let mut score = steps.sum::<f32>() / 7.0 + 0.004 * rng.unit();
-            if retreat {
-                score += 0.15 * way.dot(north) * pole;
-            }
-            if score > best.0 {
-                best = (score, at(far));
-            }
-        }
-    }
-    best.1
+    slowest_click: f32,
+    /// Times it cut off its own tail.
+    cuts: f32,
+    /// Hexagons of basalt at the end, and rivals: the widest, and how many were gone, on average.
+    basalt: f32,
+    widest: f32,
+    gone: f32,
 }
 
 fn play(seed: u32, player: Player, most: f32, log: bool) -> Story {
@@ -103,19 +54,33 @@ fn play(seed: u32, player: Player, most: f32, log: bool) -> Story {
     let mut clicks = Vec::new();
     let (mut ticks, mut fed, mut moved) = (0u32, 0.0, 0.0);
     while !game.is_over() && game.minute() < most {
-        if ticks.is_multiple_of(25) && game.course.len() < 3 {
-            let tile = choose(&game, player, &mut rng);
+        if ticks.is_multiple_of(25) && game.me().course.len() < 3 {
+            let tile = choose(&game, 0, player == Player::Careful, &mut rng);
+            let clock = std::time::Instant::now();
             game.select(tile);
+            story.slowest_click = story.slowest_click.max(clock.elapsed().as_secs_f32() * 1e3);
             clicks.push([ticks as usize, tile]);
         }
-        let before = game.glacier.mass;
+        let before = game.me().mass;
         let clock = std::time::Instant::now();
         game.tick();
         let took = clock.elapsed().as_secs_f32() * 1e3;
         story.slowest = story.slowest.max(took);
         story.slow += (took > 8.0) as u8 as f32;
         ticks += 1;
-        let (now, g) = (game.minute(), &game.glacier);
+        story.cuts += (game.cut > 0.0) as u8 as f32;
+        if log && game.cut > 0.0 {
+            let g = game.me();
+            println!(
+                "CUT at {:.1} min, {} wide, {:.0} hexagons left, {:.0} mass lost, path {}",
+                game.minute(),
+                g.widths(),
+                g.length() / TILE_WIDTH,
+                game.cut,
+                game.me().course.len()
+            );
+        }
+        let (now, g) = (game.minute(), game.me());
         if g.mass > before {
             fed = now;
             story.wide[0].get_or_insert(now);
@@ -147,7 +112,12 @@ fn play(seed: u32, player: Player, most: f32, log: bool) -> Story {
                 game.climate.thaw() > 0.0 && game.climate.heat < HOT,
                 game.planet.count_sea() > 300,
                 game.life.count(2) > 100,
+                !game.life.people.herds.is_empty(),
                 game.life.count(4) > 0,
+                !game.life.people.roads.is_empty(),
+                game.life.count(5) > 0,
+                game.life.count(6) > 0,
+                game.life.count(7) > 0,
                 game.planet.basalt.iter().filter(|&&b| b).count() > 500,
             ];
             for (seen, there) in story.seen.iter_mut().zip(there) {
@@ -155,8 +125,13 @@ fn play(seed: u32, player: Player, most: f32, log: bool) -> Story {
                     seen.get_or_insert(now);
                 }
             }
+            let rivals = &game.glaciers[1..];
+            let widest = rivals.iter().map(|g| g.widths()).max().unwrap_or(0);
+            story.widest = story.widest.max(widest as f32);
+            let gone = rivals.iter().filter(|g| g.has_melted()).count() as f32;
+            story.gone += (gone - story.gone) * 150.0 / ticks as f32;
             story.sea = story.sea.max(game.planet.count_sea() as f32);
-            let alive: usize = (1..=4).map(|s| game.life.count(s)).sum();
+            let alive: usize = (1..=7).map(|s| game.life.count(s)).sum();
             story.alive = story.alive.max(alive as f32);
             if log && ticks.is_multiple_of(750) {
                 println!(
@@ -169,7 +144,7 @@ fn play(seed: u32, player: Player, most: f32, log: bool) -> Story {
                     g.speed / TILE_WIDTH / 2.4,
                     game.planet.count_sea(),
                     game.planet.vapour,
-                    [1, 2, 3, 4].map(|s| game.life.count(s)),
+                    [1, 2, 3, 4, 5, 6, 7].map(|s| game.life.count(s)),
                 );
             }
         }
@@ -179,8 +154,11 @@ fn play(seed: u32, player: Player, most: f32, log: bool) -> Story {
     }
     story.slow *= 1000.0 / ticks as f32;
     story.lasted = game.minute();
+    story.basalt = game.planet.basalt.iter().filter(|&&b| b).count() as f32;
     story.share = game.minute() / game.sun.life;
-    story.end = if game.glacier.has_melted() {
+    story.end = if game.absorbed {
+        "absorbed"
+    } else if game.me().has_melted() {
         "melted"
     } else {
         "sun"
@@ -240,15 +218,16 @@ fn main() {
             let at: Vec<f32> = told.iter().filter_map(|s| of(s)).collect();
             format!("{:.1} ({}/{})", middle(at.clone()), at.len(), told.len())
         };
-        let melted: Vec<f32> = told
-            .iter()
-            .filter(|s| s.end == "melted")
-            .map(|s| s.lasted)
-            .collect();
+        let ended = |by: &str| -> Vec<f32> {
+            let ended = told.iter().filter(|s| s.end == by);
+            ended.map(|s| s.lasted).collect()
+        };
+        let (absorbed, melted) = (ended("absorbed"), ended("melted"));
         println!(
-            "{player:?}: lasted {:.0} min ({:.0}%), melted {}: {melted:.0?}",
+            "{player:?}: lasted {:.0} min ({:.0}%), absorbed {}: {absorbed:.0?}, melted {}: {melted:.0?}",
             mid(&|s| s.lasted),
             100.0 * mid(&|s| s.share),
+            absorbed.len(),
             melted.len()
         );
         println!(
@@ -261,21 +240,34 @@ fn main() {
             when(&|s| s.wide[5]),
         );
         println!(
-            "   river {}, sea {}, forest {}, city {}, range {}",
+            "   river {}, sea {}, forest {}, herd {}, town {}, road {}, city {}, metropolis {}, future {}, range {}",
             when(&|s| s.seen[0]),
             when(&|s| s.seen[1]),
             when(&|s| s.seen[2]),
             when(&|s| s.seen[3]),
             when(&|s| s.seen[4]),
+            when(&|s| s.seen[5]),
+            when(&|s| s.seen[6]),
+            when(&|s| s.seen[7]),
+            when(&|s| s.seen[8]),
+            when(&|s| s.seen[9]),
         );
         println!(
-            "   longest without food {:.1} min, standing still {:.1} | most sea {:.0}, most alive {:.0} | slowest tick {:.0} ms, {:.1} in 1000 over 8 ms",
+            "   longest without food {:.1} min, standing still {:.1} | most sea {:.0}, most alive {:.0} | slowest tick {:.0} ms, {:.1} in 1000 over 8 ms | {:.0} tails cut, slowest click {:.0} ms",
             mid(&|s| s.dull),
             mid(&|s| s.still),
             mid(&|s| s.sea),
             mid(&|s| s.alive),
             mid(&|s| s.slowest),
             mid(&|s| s.slow),
+            mid(&|s| s.cuts),
+            mid(&|s| s.slowest_click),
+        );
+        println!(
+            "   basalt {:.0} hexagons | widest rival {:.0}, {:.1} of them gone on average",
+            mid(&|s| s.basalt),
+            mid(&|s| s.widest),
+            mid(&|s| s.gone),
         );
         for (i, from) in PHASES.iter().enumerate() {
             let sum = |k: usize| told.iter().map(|s| s.phases[i][k]).sum::<f32>();

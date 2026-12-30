@@ -1,7 +1,7 @@
 import { Vector3 } from "three";
 import type { Game } from "../pkg/sim.js";
 import type { Board } from "./board";
-import { FROST, FROSTED, HIGH, LEVELS, LOW, PATH, readMeteorites } from "./look";
+import { FROST, FROSTED, HIGH, LEVELS, LOW, PATH, readMeteorites, readRivals, signOf } from "./look";
 import { text } from "./params";
 
 /** The view the map is drawn for: the glacier in the middle, travelling up. */
@@ -96,6 +96,10 @@ export class PlanetMap {
     };
     for (const { pos: at } of readMeteorites(this.game)) dot(at, 2.5, text("models", "METEORITE"));
     for (const tile of this.board.path) dot(this.board.centre(tile), 1, `#${PATH.getHexString()}`);
+    for (const rival of readRivals(this.game)) {
+      dot(rival.pos, 5, "#1d2433");
+      dot(rival.pos, 3.5, signOf(rival));
+    }
     // The glacier, pointing the way it travels.
     ctx.beginPath();
     for (const [x, y] of [[0, -8], [5, 5], [-5, 5]]) ctx.lineTo(middle + x * px, middle + y * px);

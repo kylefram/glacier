@@ -6,6 +6,7 @@ use crate::glacier::Glacier;
 use crate::params::{glacier::TRAIL_SPACING, view::CLOSE};
 use crate::tiles::{TILE_WIDTH, TILES_PER_SIDE, Tiles};
 use glam::{Mat3, Vec3};
+use std::collections::VecDeque;
 use wasm_bindgen::prelude::*;
 
 fn flat(vectors: impl IntoIterator<Item = Vec3>) -> Vec<f32> {
@@ -59,21 +60,18 @@ pub fn grid_steps() -> usize {
 
 /// See `WebGame::trail`. How far along is counted from where the glacier set out, so that it stays the
 /// same for each point.
-fn body(glacier: &Glacier, view: Vec3, most: usize) -> Vec<f32> {
+fn body(trail: &VecDeque<Vec3>, laid: u32, view: Vec3, most: usize) -> Vec<f32> {
     let step = |point: Vec3| {
         let away = point.distance(view) / (CLOSE * TILE_WIDTH);
         2 << (away.max(1.0).log2() as usize).min(6)
     };
-    let along = |i: usize| (glacier.laid as usize - i) as f32 * TRAIL_SPACING * TILE_WIDTH;
-    let last = glacier.trail.len().saturating_sub(1);
+    let along = |i: usize| (laid as usize - i) as f32 * TRAIL_SPACING * TILE_WIDTH;
+    let last = trail.len().saturating_sub(1);
     let mut coarser = 1;
     loop {
         let mut points = Vec::new();
-        for (i, &point) in glacier.trail.iter().enumerate() {
-            if i == 0
-                || i == last
-                || (glacier.laid as usize - i).is_multiple_of(step(point) * coarser)
-            {
+        for (i, &point) in trail.iter().enumerate() {
+            if i == 0 || i == last || (laid as usize - i).is_multiple_of(step(point) * coarser) {
                 points.extend([point.x, point.y, point.z, along(i)]);
             }
         }
@@ -82,6 +80,18 @@ fn body(glacier: &Glacier, view: Vec3, most: usize) -> Vec<f32> {
         }
         coarser *= 2;
     }
+}
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = console)]
+    fn error(message: &str);
+}
+
+/// Without this a panic only says "unreachable" in the browser.
+#[wasm_bindgen(start)]
+fn report_panics() {
+    std::panic::set_hook(Box::new(|panic| error(&panic.to_string())));
 }
 
 #[wasm_bindgen(js_name = Game)]
@@ -126,7 +136,7 @@ impl WebGame {
     /// The hexagon the glacier is crossing.
     #[wasm_bindgen(getter)]
     pub fn tile(&self) -> usize {
-        self.0.glacier.tile
+        self.0.me().tile
     }
 
     /// [cover, altitude level] of each hexagon asked for. Covers are numbered as in `Cover`, and 128 is
@@ -157,12 +167,16 @@ impl WebGame {
         vectors(dirs).map(|dir| planet.surface_at(dir)).collect()
     }
 
-    /// The hexagons a tick may have changed: those around the head.
+    /// The hexagons a tick may have changed: those around the heads in sight.
     pub fn changed(&self) -> Vec<u32> {
-        let glacier = &self.0.glacier;
-        let reach = glacier.size() + 2.0 * TILE_WIDTH;
-        let near = self.0.planet.tiles.within(glacier.shoulder(), reach);
-        near.into_iter().map(|t| t as u32).collect()
+        let me = self.0.me();
+        let near = |g: &&Glacier| !g.has_melted() && g.pos.distance(me.pos) < 60.0 * TILE_WIDTH;
+        let around = |g: &Glacier| {
+            let reach = g.size() + 2.0 * TILE_WIDTH;
+            self.0.planet.tiles.within(g.shoulder(), reach)
+        };
+        let glaciers = self.0.glaciers.iter().filter(near);
+        glaciers.flat_map(around).map(|t| t as u32).collect()
     }
 
     /// The hexagons that are impassable peaks.
@@ -191,19 +205,58 @@ impl WebGame {
 
     /// Every hexagon the glacier is set to cross, starting with the next one.
     pub fn path(&self) -> Vec<usize> {
-        let next = self.0.glacier.next_tile(self.0.planet.tiles);
+        let next = self.0.me().next_tile(self.0.planet.tiles);
         std::iter::once(next)
-            .chain(self.0.course.iter().copied())
+            .chain(self.0.me().course.iter().copied())
             .collect()
     }
 
     // ---- Cities and climate
 
-    /// Where the cities within `radius` of a direction stand.
-    pub fn cities(&self, x: f32, y: f32, z: f32, radius: f32) -> Vec<f32> {
+    /// The buildings within `radius` of a direction as [stage, x, y, z, how close to the middle of their
+    /// town from 0 to 1, ...]. Stages are as in `Life`, from 4 for a town.
+    pub fn buildings(&self, x: f32, y: f32, z: f32, radius: f32) -> Vec<f32> {
+        let (around, tiles) = (Vec3::new(x, y, z), self.0.planet.tiles);
+        let mut found = Vec::new();
+        for town in &self.0.life.people.towns {
+            let middle = tiles.centres[town.tile as usize];
+            if middle.distance(around) > radius + town.reach() {
+                continue;
+            }
+            for tile in tiles.within(middle, town.reach()) {
+                let (at, stage) = (tiles.centres[tile], self.0.life.stage[tile]);
+                if stage > crate::life::FARM {
+                    let central = 1.0 - at.distance(middle) / (town.reach() + TILE_WIDTH);
+                    found.extend([stage as f32, at.x, at.y, at.z, central]);
+                }
+            }
+        }
+        found
+    }
+
+    /// The herds of animals within `radius` of a direction, as [number, x, y, z, ...].
+    pub fn herds(&self, x: f32, y: f32, z: f32, radius: f32) -> Vec<f32> {
         let around = Vec3::new(x, y, z);
-        let at = self.0.life.cities().map(|t| self.0.planet.tiles.centres[t]);
-        flat(at.filter(|c| c.distance(around) < radius))
+        let herds = self.0.life.people.herds.iter();
+        let at = herds.map(|h| (h.id, self.0.planet.tiles.centres[h.tile as usize]));
+        at.filter(|(_, at)| at.distance(around) < radius)
+            .flat_map(|(id, at)| [id as f32, at.x, at.y, at.z])
+            .collect()
+    }
+
+    /// The roads that come within `radius` of a direction, each as [number of hexagons, planet minutes
+    /// since it was built, x, y, z of each hexagon ...].
+    pub fn roads(&self, x: f32, y: f32, z: f32, radius: f32) -> Vec<f32> {
+        let (around, tiles) = (Vec3::new(x, y, z), self.0.planet.tiles);
+        let mut found = Vec::new();
+        for road in &self.0.life.people.roads {
+            let at = || road.tiles.iter().map(|&t| tiles.centres[t as usize]);
+            if at().any(|p| p.distance(around) < radius) {
+                found.extend([road.tiles.len() as f32, self.0.minute() - road.since]);
+                found.extend(flat(at()));
+            }
+        }
+        found
     }
 
     /// The rocks that meteors left, as [x, y, z, radius of the crater, ...].
@@ -233,7 +286,7 @@ impl WebGame {
     /// The glacier has melted away, rather than gone with its planet.
     #[wasm_bindgen(getter)]
     pub fn is_lost(&self) -> bool {
-        self.0.glacier.has_melted()
+        self.0.me().has_melted()
     }
 
     #[wasm_bindgen(getter)]
@@ -244,44 +297,97 @@ impl WebGame {
     // ---- The glacier
 
     pub fn position(&self) -> Vec<f32> {
-        self.0.glacier.pos.to_array().to_vec()
+        self.0.me().pos.to_array().to_vec()
     }
 
     pub fn heading(&self) -> Vec<f32> {
-        self.0.glacier.heading.to_array().to_vec()
+        self.0.me().heading.to_array().to_vec()
     }
 
     /// Points along the body from the head back, as [x, y, z, how far along, ...], at most `most`.
     /// They stand close together near the point in view and further apart elsewhere.
-    pub fn trail(&self, x: f32, y: f32, z: f32, most: usize) -> Vec<f32> {
-        body(&self.0.glacier, Vec3::new(x, y, z), most)
+    /// The player is glacier 0.
+    pub fn trail(&self, glacier: usize, x: f32, y: f32, z: f32, most: usize) -> Vec<f32> {
+        let glacier = &self.0.glaciers[glacier];
+        body(&glacier.trail, glacier.laid, Vec3::new(x, y, z), most)
+    }
+
+    /// The other glaciers as [number, position, heading, widths, half the width as drawn, threat, ...].
+    /// Threat is 1 for one that would absorb the player head to head, and -1 the other way round.
+    pub fn rivals(&self) -> Vec<f32> {
+        let me = self.0.me();
+        let rivals = self.0.glaciers.iter().enumerate().skip(1);
+        let rival = |(i, g): (usize, &Glacier)| {
+            let threat = if g.mass > me.mass { 1.0 } else { -1.0 };
+            let size = 0.5 * (g.widths() as f32 + g.growth()) * TILE_WIDTH;
+            let ([x, y, z], [a, b, c]) = (g.pos.to_array(), g.heading.to_array());
+            [i as f32, x, y, z, a, b, c, g.widths() as f32, size, threat]
+        };
+        let alive = rivals.filter(|(_, g)| !g.has_melted());
+        alive.flat_map(rival).collect()
+    }
+
+    /// Where glaciers ran into each other in the last tick, as [x, y, z, 1 if one was absorbed, ...].
+    pub fn meetings(&self) -> Vec<f32> {
+        let meetings = self.0.meetings.iter();
+        meetings
+            .flat_map(|&(at, absorbed)| [at.x, at.y, at.z, absorbed as u8 as f32])
+            .collect()
+    }
+
+    /// A rival has absorbed the player.
+    #[wasm_bindgen(getter)]
+    pub fn absorbed(&self) -> bool {
+        self.0.absorbed
+    }
+
+    /// How many tails that were cut off still lie about.
+    pub fn dead(&self) -> usize {
+        self.0.dead.len()
+    }
+
+    /// The same as `trail` for one of those.
+    pub fn dead_trail(&self, dead: usize, x: f32, y: f32, z: f32, most: usize) -> Vec<f32> {
+        let dead = &self.0.dead[dead];
+        body(&dead.trail, dead.laid, Vec3::new(x, y, z), most)
+    }
+
+    /// Half its width.
+    pub fn dead_size(&self, dead: usize) -> f32 {
+        self.0.dead[dead].size
+    }
+
+    /// Mass lost with a tail cut off in the last tick, or 0.
+    #[wasm_bindgen(getter)]
+    pub fn cut(&self) -> f32 {
+        self.0.cut
     }
 
     /// How many hexagons wide the glacier is.
     #[wasm_bindgen(getter)]
     pub fn widths(&self) -> usize {
-        self.0.glacier.widths()
+        self.0.me().widths()
     }
 
     /// How far it is toward the next width, from 0 to 1.
     #[wasm_bindgen(getter)]
     pub fn growth(&self) -> f32 {
-        self.0.glacier.growth()
+        self.0.me().growth()
     }
 
     /// Size and strength in one.
     #[wasm_bindgen(getter)]
     pub fn mass(&self) -> f32 {
-        self.0.glacier.mass
+        self.0.me().mass
     }
 
     #[wasm_bindgen(getter)]
     pub fn size(&self) -> f32 {
-        self.0.glacier.size()
+        self.0.me().size()
     }
 
     #[wasm_bindgen(getter)]
     pub fn real_seconds_per_tick(&self) -> f32 {
-        crate::REAL_SECONDS_PER_TICK
+        crate::REAL_SECONDS_PER_TICK / crate::params::game::PACE
     }
 }

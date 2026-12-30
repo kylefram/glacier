@@ -41,7 +41,11 @@ pub enum Cover {
     Grass,
     Forest,
     Farm,
+    Town,
     City,
+    Metropolis,
+    /// A city of the future.
+    Future,
 }
 
 /// A stretch of water with one level.
@@ -80,6 +84,8 @@ pub struct Planet {
     basins: Vec<usize>,
 
     rifts: Vec<Rift>,
+    /// Those that have run dry, but may wake again.
+    asleep: Vec<Rift>,
     /// Where each rift so far began, to spread them out.
     rifted: Vec<u32>,
     /// Until when the magma on each hexagon glows, and where it has set.
@@ -283,6 +289,7 @@ impl Planet {
             vapour: 0.0,
             basins,
             rifts: Vec::new(),
+            asleep: Vec::new(),
             rifted: Vec::new(),
             molten_until: vec![NEVER; TILE_COUNT],
             basalt: vec![false; TILE_COUNT],
@@ -485,15 +492,14 @@ impl Planet {
         }
     }
 
-    /// A glacier cuts a valley with a round floor. `pace` is 1 at full speed.
-    pub fn grind(&mut self, middle: Vec3, half_width: f32, pace: f32) {
-        for tile in self.tiles.within(middle, half_width) {
-            let off = self.tiles.centres[tile].distance(middle) / half_width;
+    /// A glacier cuts a valley with a round floor, `depth` levels deeper in the middle.
+    pub fn grind(&mut self, middle: Vec3, half_width: f32, depth: f32) {
+        // A little wider than the ice, so that the banks show beside it.
+        let reach = half_width + 1.5 * TILE_WIDTH;
+        for tile in self.tiles.within(middle, reach) {
+            let off = self.tiles.centres[tile].distance(middle) / reach;
             if !self.is_sea(tile) {
-                self.lower(
-                    tile,
-                    self.heights[tile] - ICE_CUTS * pace * (1.0 - off * off),
-                );
+                self.lower(tile, self.heights[tile] - depth * (1.0 - off * off));
             }
         }
         self.shifted = true;
@@ -663,12 +669,21 @@ impl Planet {
 
     /// Opens rifts, and lets magma well up along them.
     fn well_up(&mut self, rng: &mut Rng, climate: &Climate, life: &mut Life) {
-        if self.rifts.len() < RIFTS && rng.unit() < RIFT_OPENS {
-            self.open_rift(rng);
+        let young = climate.minute < RIFT_YOUNG;
+        let opens = if young { RIFT_OPENS } else { RIFT_LATER };
+        if self.rifts.len() < RIFTS && rng.unit() < opens {
+            if !young && !self.asleep.is_empty() && rng.unit() < RIFT_WAKES {
+                let which = (rng.unit() * self.asleep.len() as f32) as usize;
+                let mut rift = self.asleep.swap_remove(which);
+                rift.turns_left = (WAKES_FOR * rng.range(RIFT_LASTS) / TURN) as u32;
+                self.rifts.push(rift);
+            } else {
+                self.open_rift(rng);
+            }
         }
         for mut rift in std::mem::take(&mut self.rifts) {
             let whole = rift.share[rift.share.len() - 1];
-            for _ in 0..RIFT_FLOW {
+            for _ in 0..(RIFT_FLOW * rift.line.len() as f32) as usize {
                 let at = rng.unit() * whole;
                 let i = rift.share.partition_point(|&s| s <= at);
                 let from = rift.line[i.min(rift.line.len() - 1)] as usize;
@@ -677,8 +692,16 @@ impl Planet {
             rift.turns_left -= 1;
             if rift.turns_left > 0 {
                 self.rifts.push(rift);
+            } else {
+                self.asleep.push(rift);
             }
         }
+    }
+
+    /// Keeps any rift from opening, for tests.
+    #[cfg(test)]
+    pub fn shut_rifts(&mut self) {
+        self.rifted = (0..TILE_COUNT as u32).step_by(500).collect();
     }
 
     /// Whether magma keeps away from here, for a glacier.
@@ -797,12 +820,17 @@ impl Planet {
             self.molten_until[tile] = climate.minute + GLOWS;
             life.kill(tile);
             let ring = self.tiles.neighbours[tile].iter().copied();
-            let open = ring.filter(|&t| !self.tiles.is_peak(t) && !self.is_chilled(t));
+            let open = ring.filter(|&t| !self.tiles.is_peak(t));
             let lowest = open.min_by(|&a, &b| self.heights[a].total_cmp(&self.heights[b]));
             let luck = (tile as u32).wrapping_mul(0x85EB_CA6B) as f32 / u32::MAX as f32;
             let holds = CARRIES.0 + (CARRIES.1 - CARRIES.0) * luck * luck;
             match lowest {
-                Some(next) if self.heights[tile] - self.heights[next] > holds => tile = next,
+                Some(next) if self.heights[tile] - self.heights[next] > holds => {
+                    if self.is_chilled(next) {
+                        return; // the ice holds it back
+                    }
+                    tile = next;
+                }
                 _ => break,
             }
         }
@@ -877,7 +905,7 @@ impl Planet {
             return;
         }
         sea.tiles.retain(|&t| self.sea[t as usize] == own);
-        // Spread. Nothing flows where it is freezing.
+        // Spread. Where it freezes ice holds the water back, but only so far.
         let mut shore = Lowest::new();
         let mut touching = Vec::new();
         for &tile in &sea.tiles {
@@ -900,7 +928,7 @@ impl Planet {
             life.kill(tile);
             // Snow that lay there melts into the sea.
             sea.volume += std::mem::take(&mut self.drifts[tile]) as f64;
-            sum += height as f64;
+            sum += self.heights[tile] as f64;
             count += 1;
             level = (sea.volume + sum) / count as f64;
             self.find_shore(tile, own, climate, &mut shore, &mut touching);
@@ -932,11 +960,18 @@ impl Planet {
         touching: &mut Vec<u16>,
     ) {
         for &next in &self.tiles.neighbours[tile] {
-            if self.sea[next] == own || self.tiles.is_peak(next) || self.is_cold(climate, next) {
+            if self.sea[next] == own || self.tiles.is_peak(next) {
                 continue;
             }
             match self.sea[next] {
-                0 => shore.push(Reverse(ByHeight(self.heights[next], next))),
+                0 => {
+                    let dam = if self.is_cold(climate, next) {
+                        ICE_DAM
+                    } else {
+                        0.0
+                    };
+                    shore.push(Reverse(ByHeight(self.heights[next] + dam, next)));
+                }
                 other => touching.push(other),
             }
         }
@@ -1036,7 +1071,7 @@ mod tests {
     fn a_meteor_leaves_a_crater_where_snow_melts_into_a_lake() {
         let mut planet = Planet::new(2);
         let (mut rng, mut life) = (Rng::new(2), Life::default());
-        planet.rifted = (0..TILE_COUNT as u32).step_by(500).collect(); // no magma
+        planet.shut_rifts();
         let y = |t: usize| planet.tiles.centres[t].y;
         let middle = (0..TILE_COUNT)
             .find(|&t| planet.heights[t] > 9.0 && (0.6..0.7).contains(&y(t)))
@@ -1071,6 +1106,41 @@ mod tests {
     }
 
     #[test]
+    fn water_in_the_cold_spreads_rather_than_piling_up() {
+        let mut planet = Planet::new(4);
+        let (mut rng, mut life) = (Rng::new(4), Life::default());
+        for i in 0..60 {
+            let climate = at(-0.4, i as f32 * TURN);
+            planet.pour(&climate, 1000, 300.0);
+            planet.turn(&mut rng, &climate, &mut life);
+        }
+        let deepest = (0..TILE_COUNT).map(|t| planet.depth(t)).fold(0.0, f32::max);
+        assert!(planet.count_sea() > 1000 && deepest < 15.0, "{deepest}");
+    }
+
+    #[test]
+    fn magma_shut_in_by_ice_does_not_pile_up() {
+        let mut planet = Planet::new(6);
+        let (climate, mut life) = (at(0.2, 0.0), Life::default());
+        let from = 1000;
+        let near = planet
+            .tiles
+            .within(planet.tiles.centres[from], 2.4 * TILE_WIDTH);
+        let around = planet
+            .tiles
+            .within(planet.tiles.centres[from], 4.0 * TILE_WIDTH);
+        for tile in around {
+            planet.under_ice[tile] = !near.contains(&tile);
+        }
+        assert!(!planet.is_chilled(from));
+        let before = planet.heights[from];
+        for _ in 0..2000 {
+            planet.run_down(from, &climate, &mut life);
+        }
+        assert!(planet.heights[from] - before < 10.0);
+    }
+
+    #[test]
     fn rivers_and_glaciers_wear_valleys_into_the_ground() {
         let mut planet = Planet::new(2);
         let before = planet.heights.clone();
@@ -1093,9 +1163,9 @@ mod tests {
             .find(|&t| before[t] > 8.0 && cut(&planet, t) == 0.0)
             .unwrap();
         for _ in 0..4 {
-            planet.grind(planet.tiles.centres[middle], 4.0 * TILE_WIDTH, 1.0);
+            planet.grind(planet.tiles.centres[middle], 4.0 * TILE_WIDTH, 0.5);
         }
-        assert!((cut(&planet, middle) - 4.0 * ICE_CUTS).abs() < 0.01);
+        assert!((cut(&planet, middle) - 2.0).abs() < 0.01);
         let beside = planet.tiles.neighbours[middle][0];
         assert!(cut(&planet, beside) > 0.0 && cut(&planet, beside) < cut(&planet, middle));
     }
@@ -1166,7 +1236,7 @@ mod tests {
         while let Some(rift) = planet.rifts.pop() {
             planet.rifts.push(rift);
             let climate = at(0.2, planet.turns as f32 * TURN);
-            planet.rifted = (0..TILE_COUNT as u32).step_by(500).collect(); // no more of them
+            planet.shut_rifts(); // no more of them
             planet.turn(&mut rng, &climate, &mut life);
         }
         let rise = |t: usize| planet.heights[t] - before[t];
@@ -1217,5 +1287,16 @@ mod tests {
             raised.iter().all(|&t| !planet.is_molten(&climate, t)),
             "it has set"
         );
+
+        // Much later the same range becomes a volcano again.
+        planet.asleep.truncate(1);
+        let old = planet.asleep[0].line.clone();
+        let mut minute = 100.0;
+        while planet.rifts.is_empty() {
+            minute += TURN;
+            planet.turn(&mut rng, &at(0.2, minute), &mut life);
+            assert!(minute < 200.0);
+        }
+        assert_eq!(planet.rifts[0].line, old);
     }
 }

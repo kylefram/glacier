@@ -4,14 +4,14 @@ A strategy game in which you are a glacier living through a planet's history. Yo
 permafrost near a pole and grow into an enormous glacier. You plot courses, outlive the heat, and in
 time fight the others.
 
-This is the second version, built around one clear loop. For now you are alone with the planet. The first,
+This is the second version, built around one clear loop. You share the planet with 12 glaciers that the computer plays. The first,
 exploratory version, with rivals and much more, is on the branch `glacier-game`.
 
 | Planet | Your glacier | Water | Life |
 |---|---|---|---|
 | Cold | Full speed. Feeds on snow, and far better on deep snow and ice sheets | Seas freeze | Waits under the snow |
 | Mild | Slower, melts a little | Rivers run from its sides and fill the lowlands | Spreads from water over all the land: grass, forest, farms, cities |
-| Hot | Nearly stands still, melts fastest | Boils away and leaves desert | Dies back |
+| Hot | Creeps, melts fastest, and lives on what it can still eat | Boils away and leaves desert | Dies back |
 
 Food lies in the low, green middle of the planet and safety at its cold poles. Where you stop when it gets
 warm decides where your rivers run, and so where food grows next.
@@ -34,7 +34,8 @@ cd ../sim && cargo test
 player, and reports how they went. Use it to judge changes to `params.csv`.
 
 `?seed=5` in the address picks a planet. The same seed always gives the same one.
-Under `npm run dev`, the ⏩ button runs everything 3 times faster.
+Under `npm run dev`, the ⏩ button runs everything 3 times faster. `PACE` in `params.csv` sets the
+normal speed: planets run 5 times faster than real time, so one lasts about 13 minutes.
 
 Progress is saved in the browser as the list of commands given, which are replayed on return.
 
@@ -49,13 +50,16 @@ Progress is saved in the browser as the list of commands given, which are replay
 
 ## Design decisions
 
-- Control is one thing: click a hexagon and the path leads there the quickest way (`Glacier::route`).
+- Control is one thing: click a hexagon and the path leads there the most direct way, whatever lies between (`Glacier::route`).
   Clicking on the path, or close beside it, cuts it back to there. Drag to look around, and click the head to
   return to it. There is no limit on turning.
+  The glacier glides through the middles of the edges it crosses, so a diagonal route is a straight line and not a
+  zigzag, and the camera faces a point further along the path.
 - No words on screen. The hexagon at the bottom left shows the width, fills toward the next, and turns red
   while melting. The small clock beside the thermometer shows where the heat is going and empties until it gets there.
-- The heat eases between turning points 2 to 4 minutes apart, about a third of them mild (`climate.rs`).
-  Glaciers slow down from `THAW`, and stand still at `STANDSTILL`. After about an hour the sun swells.
+- The heat eases between turning points 2 to 4 planet minutes apart, about a third of them mild (`climate.rs`).
+  Glaciers slow down from `THAW` to a creep at `STANDSTILL`. One that
+  keeps eating forest and farms can live through the heat. After about a planet hour the sun swells.
 - A run ends when the glacier has melted away, or with its sun.
 - Neighbouring hexagons start at most one level apart, and the land falls from the poles to a dozen basins
   near the equator.
@@ -80,6 +84,17 @@ Progress is saved in the browser as the list of commands given, which are replay
 - A glacier can grow to any width, each hexagon taking more mass than the last. The body stays where it was
   laid, and its tail draws back only by melting. That takes a share of its length each turn, so ice far from the
   head goes fastest, and glaciers are long only in cold spells.
+- A glacier that runs into its own body cuts off everything behind that point (`Glacier::cut`), and loses
+  part of its mass. The dead tail lies there and thaws into water. Only rivals' paths go around it.
+- The body swells with every meal, though the rules count whole hexagons of width.
+- Rivals follow the same rules as the player (`Game::glaciers`, of which the player is the first) and only differ in
+  that `rival.rs` picks where they go. They flee heavier glaciers, and hunt lighter ones once they are `HUNTS_AT` wide.
+- A head that runs into any body cuts off its tail (`Game::meet`), and the cutter gains part of the mass. Head to head,
+  one that is `OVERPOWERS` times heavier absorbs the other, and a closer match costs the lighter one its tail.
+- Over each rival is its width: in a red spike if it is heavier than you, and in a green one pointing down if lighter.
+- Life goes from grass to forest to farms. Herds roam the green land. Farms bring towns, which live off the farms around
+  them and grow into cities, metropolises and cities of the future, joined by roads and then cars (`town.rs`).
+- Rifts open often while the planet is young and now and then later, when an old range may also become a volcano again.
 - The 12 pentagons cannot be entered. They have standing stones, and will become portals.
 - A save is the list of hexagons picked, which rebuilds the same game exactly. The browser also keeps a
   snapshot every minute, so only the time since needs playing again. Raise the number in `save.ts` when a change to
@@ -94,6 +109,5 @@ then fight to escape to another planet before volcanic eras or the dying sun des
 
 ## Next
 
-1. Rivals: other glaciers that hunt, flee and race for the same food.
-2. A shared planet: a Rust server running `sim`, with several players and rivals that pass for human.
-3. Portals: escaping a dying planet for another, with a choice of size and pace.
+1. A shared planet: a Rust server running `sim`, with several players, and rivals that pass for human.
+2. Portals: escaping a dying planet for another, with a choice of size and pace.

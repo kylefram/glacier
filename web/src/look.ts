@@ -18,6 +18,18 @@ export function readMeteorites(game: Game) {
   return Array.from({ length: list.length / 4 }, (_, i) => ({ pos: new Vector3().fromArray(list, i * 4), radius: list[i * 4 + 3] }));
 }
 
+/** The other glaciers that are alive. `threat` is 1 for one that would absorb the player, -1 for prey. */
+export function readRivals(game: Game) {
+  const list = game.rivals();
+  return Array.from({ length: list.length / 10 }, (_, i) => {
+    const [index, x, y, z, a, b, c, widths, size, threat] = list.subarray(i * 10);
+    return { index, pos: new Vector3(x, y, z), heading: new Vector3(a, b, c), widths, size, threat };
+  });
+}
+export type Rival = ReturnType<typeof readRivals>[number];
+/** The colour of the sign over a rival. */
+export const signOf = ({ threat }: Rival) => text("view", threat > 0 ? "STRONGER" : "WEAKER");
+
 export const LEVELS = number("planet", "LEVELS");
 export const LEVEL_HEIGHT = number("planet", "LEVEL_HEIGHT");
 

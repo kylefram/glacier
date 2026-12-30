@@ -53,6 +53,8 @@ let weighed = { mass: 0, at: 0 };
 
 /** Real seconds since the last tick. */
 let unspent = 0;
+/** Mass eaten since the last number that rose. */
+let gained = 0;
 
 /** Goes up with each start, so that one overtaken by the next gives up. */
 let starts = 0;
@@ -151,7 +153,7 @@ function remember() {
 }
 addEventListener("pagehide", remember);
 
-/** Leads the path on to a hexagon the quickest way, or cuts it back if that is on or beside it. */
+/** Leads the path on to a hexagon the most direct way, or cuts it back if that is on or beside it. */
 function select(tile: number) {
   if (loading || end.open) return;
   const before = board.path.at(-1);
@@ -224,8 +226,8 @@ const end = $<HTMLDialogElement>("end");
 /** Only the end of the glacier stops the game. */
 function checkEnd() {
   if (!game.is_over || end.open) return;
-  // It melted, or the sun swallowed the planet.
-  setText("fate", game.is_lost ? "💧" : "☀️");
+  // A rival absorbed it, it melted, or the sun swallowed the planet.
+  setText("fate", game.absorbed ? "🦈" : game.is_lost ? "💧" : "☀️");
   end.showModal();
 }
 end.addEventListener("cancel", (e) => e.preventDefault()); // the only way on is a new planet
@@ -249,7 +251,7 @@ function frame(now: number) {
   last = Date.now();
   if (!game.is_over) unspent += seconds * warp();
   let ticked = false;
-  let [melted, grew, gained] = [false, false, 0];
+  let [melted, grew, cut] = [false, false, 0];
   while (unspent >= game.real_seconds_per_tick && !game.is_over) {
     unspent -= game.real_seconds_per_tick;
     save.ticks++;
@@ -260,7 +262,10 @@ function frame(now: number) {
     current = read(game);
     const [x, y, z, radius] = game.impact();
     if (radius) scene!.strike(new Vector3(x, y, z), radius);
-    if (game.mass - mass > FLOAT_FROM) gained += game.mass - mass;
+    const met = game.meetings();
+    for (let i = 0; i < met.length; i += 4) scene!.float(new Vector3().fromArray(met, i), met[i + 3] ? "💥" : "✂️", GAIN);
+    gained += Math.max(game.mass - mass, 0);
+    cut += game.cut;
     if (game.widths < widths) melted = true;
     if (game.widths > widths) grew = true;
   }
@@ -269,7 +274,11 @@ function frame(now: number) {
       remembered = now;
       remember();
     }
-    if (gained) scene!.float(current.pos, `+${gained.toFixed(0)}`, GAIN);
+    if (gained >= Math.max(1, FLOAT_FROM * game.mass)) {
+      scene!.float(current.pos, `+${gained.toFixed(0)}`, GAIN);
+      gained = 0;
+    }
+    if (cut) scene!.float(current.pos, `−${Math.ceil(cut)}`, HARM);
     if (game.is_over) checkEnd();
     else if (melted || grew) {
       glow(melted ? HARM : COLD);

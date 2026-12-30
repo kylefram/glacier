@@ -9,8 +9,8 @@ export interface Save {
 }
 
 // Raise the number whenever a change to the rules would replay old commands differently.
-const LAST = "glacier2-3:last";
-const key = (seed: number) => `glacier2-3:${seed}`;
+const LAST = "glacier2-9:last";
+const key = (seed: number) => `glacier2-9:${seed}`;
 
 export function load(seed: number): Save | undefined {
   try {

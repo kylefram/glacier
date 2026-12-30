@@ -51,7 +51,7 @@ export class Body {
   private along = new THREE.BufferAttribute(new Float32Array(MAX_RINGS * WIDE * 2), 2);
 
   /** `surface` gives the drawn height of the ground under each direction. */
-  constructor(private tileWidth: number, private surface: (dirs: Float32Array) => Float32Array) {
+  constructor(private tileWidth: number, private surface: (dirs: Float32Array) => Float32Array, tint = "#ffffff") {
     this.geometry.setAttribute("position", this.position);
     this.geometry.setAttribute("normal", this.normal);
     this.geometry.setAttribute("along", this.along);
@@ -64,7 +64,7 @@ export class Body {
     }
     this.geometry.setIndex(index);
     this.mesh = new THREE.Mesh(this.geometry, bodyMaterial());
-    const ice = new THREE.MeshStandardMaterial({ roughness: 0.55, flatShading: true, vertexColors: true, emissive: "#0a3a66", emissiveIntensity: 0.25 });
+    const ice = new THREE.MeshStandardMaterial({ color: tint, roughness: 0.55, flatShading: true, vertexColors: true, emissive: "#0a3a66", emissiveIntensity: 0.25 });
     this.blocks = new THREE.InstancedMesh(block(), bend(ice, { name: "blocks" }), BLOCKS);
     this.blocks.setColorAt(0, WHITE); // makes room for the colours
     this.mesh.add(this.blocks);

@@ -4,15 +4,16 @@ import { bendPoint, bendUniforms, pick } from "./bend";
 import type { Board } from "./board";
 import { Body, RINGS } from "./body";
 import { drawn, Ground } from "./ground";
-import { readClimate, readMeteorites } from "./look";
+import { readClimate, readMeteorites, readRivals, type Rival, signOf } from "./look";
 import { landUniforms } from "./materials";
 import { Standing } from "./models";
 import { number, text } from "./params";
+import { People } from "./people";
 import { Sky } from "./sky";
 
 const { smoothstep } = THREE.MathUtils;
-const [TUNED_WIDTH, APPARENT_RADIUS, FURTHEST, MAP_ZOOM, DRAG, FLOAT, STRIKE] = [
-  "TUNED_WIDTH", "APPARENT_RADIUS", "FURTHEST", "MAP_ZOOM", "DRAG", "FLOAT", "STRIKE",
+const [TUNED_WIDTH, APPARENT_RADIUS, FURTHEST, MAP_ZOOM, DRAG, FLOAT, STRIKE, DEAD_DRAWN, RIVALS_DRAWN, RIVAL_RINGS, LOOKS_AHEAD, TURNS] = [
+  "TUNED_WIDTH", "APPARENT_RADIUS", "FURTHEST", "MAP_ZOOM", "DRAG", "FLOAT", "STRIKE", "DEAD_DRAWN", "RIVALS_DRAWN", "RIVAL_RINGS", "LOOKS_AHEAD", "TURNS",
 ].map((name) => number("view", name));
 
 /** The 3D view of one planet. Call dispose() before making another on the same renderer. */
@@ -21,11 +22,13 @@ export class PlanetScene {
   private camera = new THREE.PerspectiveCamera(70, 1, 0.01, 60);
   private ground: Ground;
   private body: Body;
-  private cities: Standing;
+  /** For tails that were cut off, the longest ones. */
+  private dead: Body[];
+  private rivals: Body[];
+  private inSight: Rival[] = [];
+  private people: People;
   private stones: Standing;
   private boulders: Standing;
-  /** Seconds until cities are looked at again: they change slowly. */
-  private citiesIn = 0;
   private sky = new Sky();
   private tileWidth: number;
   /** 1 on a planet with hexagons TUNED_WIDTH wide. */
@@ -69,10 +72,12 @@ export class PlanetScene {
     renderer.toneMappingExposure = 1.35;
     this.ground = new Ground(board);
     this.body = new Body(this.tileWidth, this.surface);
-    this.cities = new Standing("city", this.tileWidth);
+    this.dead = Array.from({ length: DEAD_DRAWN }, () => new Body(this.tileWidth, this.surface));
+    this.rivals = Array.from({ length: RIVALS_DRAWN }, () => new Body(this.tileWidth, this.surface, text("view", "RIVAL")));
+    this.people = new People(game, this.tileWidth, this.surface);
     this.stones = new Standing("stones", this.tileWidth);
     this.boulders = new Standing("boulder", this.tileWidth);
-    this.scene.add(this.ground.mesh, this.body.mesh, this.cities.mesh, this.stones.mesh, this.boulders.mesh, ...this.sky.objects);
+    this.scene.add(this.ground.mesh, this.body.mesh, ...[...this.dead, ...this.rivals].map(({ mesh }) => mesh), ...this.people.meshes, this.stones.mesh, this.boulders.mesh, ...this.sky.objects);
     // Bent shapes are not where Three.js thinks, so it must not skip any.
     this.scene.traverse((object) => (object.frustumCulled = false));
 
@@ -175,14 +180,23 @@ export class PlanetScene {
     } else if (!this.adrift) {
       this.focus.lerp(pos, 1 - Math.exp(-6 * seconds)).normalize();
     }
-    this.travel.lerp(heading, 1 - Math.exp(-2.5 * seconds)).projectOnPlane(pos).normalize();
+    // Facing where the path leads, not each bend on the way there.
+    const { path } = this.board;
+    const ahead = path[Math.min(Math.round(LOOKS_AHEAD + this.game.widths), path.length) - 1];
+    const toward = path.length > 2 ? this.board.centre(ahead).sub(pos).projectOnPlane(pos).normalize() : heading;
+    this.travel.projectOnPlane(pos).normalize();
+    // Turning by an angle stays steady even when the path leads straight back.
+    const angle = this.travel.angleTo(toward);
+    const side = this.travel.clone().cross(toward).dot(pos) < 0 ? -1 : 1;
+    this.travel.applyAxisAngle(pos, side * angle * (1 - Math.exp(-TURNS * seconds)));
     // Carried straight across the planet to the point in view.
     this.forward.copy(this.travel).applyQuaternion(new THREE.Quaternion().setFromUnitVectors(pos, this.focus))
       .projectOnPlane(this.focus).normalize();
     // Grow and shrink smoothly as the glacier gains or loses a width.
     const settle = this.size ? 1 - Math.exp(-3 * seconds) : 1;
     const { widths } = this.game;
-    const size = this.game.size;
+    // The rules count whole widths, but every meal shows.
+    const size = 0.5 * (widths + this.game.growth) * this.tileWidth;
     this.size += (size - this.size) * settle;
     this.closest += ((this.scale / 3) * (1 + 0.35 * widths) - this.closest) * settle;
     const { focus, forward } = this;
@@ -199,15 +213,31 @@ export class PlanetScene {
     const climate = readClimate(this.game);
     const rocks = readMeteorites(this.game);
     this.boulders.place(new Float32Array(rocks.flatMap(({ pos }) => pos.toArray())), this.surface, (i) => 1.2 + 0.12 * rocks[i].radius);
-    this.citiesIn -= seconds;
-    if (this.citiesIn <= 0) {
-      this.citiesIn = 0.4;
-      this.cities.place(this.game.cities(focus.x, focus.y, focus.z, Math.min(2.6 * far, 0.7)), this.surface);
-      this.stones.place(new Float32Array(this.board.peaks.flatMap((tile) => this.board.centre(tile).toArray())), this.surface);
-    }
+    this.people.update(focus, 2.6 * far, seconds);
+    this.stones.place(new Float32Array(this.board.peaks.flatMap((tile) => this.board.centre(tile).toArray())), this.surface);
 
     this.ground.paint();
-    this.body.update(pos, heading, this.size, widths, this.game.trail(focus.x, focus.y, focus.z, RINGS), focus);
+    this.body.update(pos, heading, this.size, widths, this.game.trail(0, focus.x, focus.y, focus.z, RINGS), focus);
+    const count = this.game.dead();
+    this.dead.forEach((body, i) => {
+      const trail = i < count ? this.game.dead_trail(i, focus.x, focus.y, focus.z, RINGS) : [];
+      body.mesh.visible = trail.length >= 8;
+      if (!body.mesh.visible) return;
+      const [tip, next] = [0, 4].map((at) => new THREE.Vector3().fromArray(trail, at));
+      const size = this.game.dead_size(i);
+      body.update(tip, tip.clone().sub(next).normalize(), size, (2 * size) / this.tileWidth, trail as Float32Array, focus);
+    });
+
+    // A body can reach into view from a head that is out of it.
+    const away = ({ pos }: Rival) => pos.distanceTo(focus);
+    this.inSight = readRivals(this.game).sort((a, b) => away(a) - away(b)).slice(0, RIVALS_DRAWN);
+    this.rivals.forEach((body, i) => {
+      const rival = this.inSight[i];
+      body.mesh.visible = rival !== undefined && away(rival) < 3 * far + 0.5;
+      if (!body.mesh.visible) return;
+      const trail = this.game.trail(rival.index, focus.x, focus.y, focus.z, RIVAL_RINGS);
+      body.update(rival.pos, rival.heading, rival.size, rival.widths, trail, focus);
+    });
 
     this.camera.near = 0.02 * far;
     this.camera.far = 60;
@@ -305,6 +335,26 @@ export class PlanetScene {
         ctx.strokeStyle = text("view", "PATH");
         ctx.stroke();
       }
+    }
+
+    // Over each rival its width, in a red spike if it is stronger or a green dish if it is weaker.
+    for (const rival of this.inSight) {
+      const { pos: spot, widths, threat } = rival;
+      const at = place(spot, this.surface(new Float32Array(spot.toArray()))[0]);
+      if (!at || at.clear < 0.1) continue;
+      const y = at.y - 34 - at.scale * tileWidth;
+      ctx.beginPath();
+      for (const [dx, dy] of [[0, -22], [20, 13], [-20, 13]]) ctx.lineTo(at.x + dx, y + dy * threat);
+      ctx.closePath();
+      ctx.lineWidth = 4;
+      ctx.lineJoin = "round";
+      ctx.strokeStyle = "#1d2433";
+      ctx.stroke();
+      ctx.fillStyle = signOf(rival);
+      ctx.fill();
+      ctx.font = "bold 14px system-ui, sans-serif";
+      ctx.fillStyle = "#1d2433";
+      ctx.fillText(String(widths), at.x, y + 4 * threat);
     }
 
     for (const { at: spot, text: sign, color, age } of this.floats) {
