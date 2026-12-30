@@ -31,6 +31,17 @@ npm run check    # the browser and native builds must compute exactly the same p
 cd ../sim && cargo test
 ```
 
+To play together, start a server and add `?server` to the address of the page:
+
+```sh
+cd server
+cargo run --release      # listens on 127.0.0.1:4004 and keeps its planets in server/saves
+cargo test
+```
+
+It takes another address and folder as arguments, and the page another server as `?server=ws://…`. It has no
+encryption of its own, so put it behind a proxy that has before others use it.
+
 `cargo run --release --example play` in `sim` plays whole games on 8 planets with a careless and a careful
 player, and reports how they went. Use it to judge changes to `params.csv`.
 
@@ -49,6 +60,7 @@ Progress is saved in the browser as the list of commands given, which are replay
 
 - `sim/`: every game rule, in Rust, with no graphics. `src/wasm.rs` is the only browser-facing file.
 - `web/`: drawing, input and menus, in TypeScript with Three.js. No game rules here.
+- `server/`: keeps shared planets going. It uses the rules in `sim` as they are.
 
 - `params.csv`: every number and colour worth tuning, with what it means. Numbers that only one algorithm cares about
   are constants at the top of its file instead. Run `npm run wasm` afterwards. `sim/build.rs` turns it into typed Rust constants, and stops
@@ -136,6 +148,12 @@ Progress is saved in the browser as the list of commands given, which are replay
 - A save is the list of hexagons picked, which rebuilds the same game exactly. The browser also keeps a
   snapshot every minute, so only the time since needs playing again. Raise the number in `save.ts` when a change to
   the rules would replay old saves differently.
+- The server sends no positions, only who gave which order and how much time passed (`sim/src/net.rs`): about 40 bytes a
+  second for each player. Every browser computes the whole planet itself. So the rules may only use maths that gives
+  the same bits everywhere (`pack::exact`, not `f32::sin`), which `npm run check` tests. A browser whose planet differs
+  anyway gets it again. The other side of this is that every browser knows everything, so a changed page could show it.
+- People and rivals each have a slot (`Game::glaciers`). A person's glacier goes on while they are away. The server only
+  lets people set out 1 wide, or as wide as a portal leaves them.
 - The graphics card works out which hexagon each pixel is in, so the number of hexagons costs nothing to draw.
 - The planet is drawn as if larger than it is (`web/src/bend.ts`), so the horizon looks nearly flat.
 

@@ -2,11 +2,13 @@
 // shortcut: lists are copied, share memory instead if copying ever shows up in a profile
 
 use crate::glacier::{Glacier, Steer, TRAIL_SPACING};
+use crate::net::{Frame, Hello};
 use crate::params::planet::LEVEL_HEIGHT;
 use crate::planet::Cover;
 use crate::tiles::{TILE_COUNT, TILE_WIDTH, TILES_PER_SIDE, Tiles};
 use crate::{Event, Game, Order, TICKS_PER_SECOND, World};
 use glam::{Mat3, Vec3};
+use std::collections::VecDeque;
 use wasm_bindgen::prelude::*;
 
 fn flat(vectors: impl IntoIterator<Item = Vec3>) -> Vec<f32> {
@@ -77,6 +79,12 @@ pub struct WebGame {
     me: usize,
     /// The depth of water that is shown on each hexagon. It follows the true one slowly.
     seen: Vec<f32>,
+    /// On a server's planet, what it has sent that has not happened here yet.
+    due: VecDeque<Frame>,
+    /// How often an order of the player's has been carried out there.
+    done: u32,
+    /// This copy of the planet no longer is the same as the server's.
+    astray: bool,
 }
 
 /// The most that the water one sees rises or falls each turn, in levels.
@@ -85,11 +93,20 @@ const WATER_MOVES: f32 = 0.15;
 impl WebGame {
     fn new_of(game: Game) -> Self {
         let seen = (0..TILE_COUNT).map(|t| game.planet.depth(t)).collect();
-        Self { game, me: 0, seen }
+        Self {
+            game,
+            me: 0,
+            seen,
+            due: VecDeque::new(),
+            done: 0,
+            astray: false,
+        }
     }
 
     fn glacier(&self) -> &Glacier {
-        &self.game.glaciers[self.me]
+        // On a server the player's own is missing until the first frame, or if the planet was too full.
+        let glaciers = &self.game.glaciers;
+        glaciers.get(self.me).unwrap_or(&glaciers[0])
     }
 
     /// Height of what is shown, in planet radii.
@@ -149,6 +166,19 @@ impl WebGame {
     }
 
     pub fn tick(&mut self) {
+        if let Some(frame) = self.due.front_mut() {
+            if let Some(pulse) = frame.pulse.take() {
+                self.astray |= pulse != self.game.pulse();
+            }
+            for (slot, order) in frame.orders.drain(..) {
+                self.game.obey(slot as usize, order);
+                self.done += (slot as usize == self.me) as u32;
+            }
+            frame.ticks = frame.ticks.saturating_sub(1);
+            if frame.ticks == 0 {
+                self.due.pop_front();
+            }
+        }
         self.game.tick();
         if self.game.ticks().is_multiple_of(TICKS_PER_SECOND) {
             for (tile, seen) in self.seen.iter_mut().enumerate() {
@@ -156,6 +186,51 @@ impl WebGame {
                 *seen += gap.clamp(-WATER_MOVES, WATER_MOVES);
             }
         }
+    }
+
+    // ---- On a server
+
+    /// The first message to a server.
+    pub fn hello(token: &[u8], world: String) -> Option<Vec<u8>> {
+        let token = token.try_into().ok()?;
+        postcard::to_stdvec(&Hello { token, world }).ok()
+    }
+
+    /// The planet that a server answers with. Nothing if it goes by other rules.
+    pub fn join(welcome: &[u8]) -> Option<WebGame> {
+        let (&slot, snapshot) = welcome.split_first()?;
+        let mut joined = Self::new_of(Game::restore(snapshot)?);
+        joined.me = slot as usize;
+        Some(joined)
+    }
+
+    /// An order, to send to the server instead of carrying it out.
+    pub fn pack(number: i32) -> Vec<u8> {
+        postcard::to_stdvec(&order(number)).expect("a small number")
+    }
+
+    /// Takes a frame from the server, to be played by `tick`.
+    pub fn receive(&mut self, frame: &[u8]) {
+        match postcard::from_bytes(frame) {
+            Ok(frame) => self.due.push_back(frame),
+            Err(_) => self.astray = true,
+        }
+    }
+
+    /// How many ticks the server has allowed that have not been played.
+    #[wasm_bindgen(getter)]
+    pub fn waiting(&self) -> u32 {
+        self.due.iter().map(|frame| frame.ticks as u32).sum()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn done(&self) -> u32 {
+        self.done
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn astray(&self) -> bool {
+        self.astray
     }
 
     // ---- Hexagons, each known by its number
@@ -465,7 +540,7 @@ impl WebGame {
     /// Whether the player is close enough to an open portal to go through.
     #[wasm_bindgen(getter)]
     pub fn at_portal(&self) -> bool {
-        self.game.is_at_portal(self.me)
+        !self.is_over() && self.game.is_at_portal(self.me)
     }
 
     /// The player opened one in the last tick, by eating a whole mega-city.
@@ -526,6 +601,6 @@ impl WebGame {
 
     #[wasm_bindgen(getter)]
     pub fn real_seconds_per_tick(&self) -> f32 {
-        crate::REAL_SECONDS_PER_TICK / (crate::params::game::PACE * self.game.world.pace)
+        self.game.real_seconds_per_tick()
     }
 }

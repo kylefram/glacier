@@ -3,6 +3,7 @@
 pub mod climate;
 pub mod glacier;
 pub mod life;
+pub mod net;
 pub mod pack;
 /// Every number that shapes the game, from params.csv.
 #[allow(clippy::unnecessary_cast)]
@@ -60,6 +61,13 @@ const CALM: f32 = 3.0;
 /// Share of the meteors that come down near a glacier, and how near, in planet radii.
 const METEORS_NEAR: f32 = 0.5;
 const METEORS_SIGHT: f32 = 0.4;
+
+/// FNV-1a, over the packed form.
+fn hash(what: &impl Serialize) -> u32 {
+    let plain = postcard::to_stdvec(what).expect("plain numbers and lists");
+    let mix = |hash: u32, byte: &u8| (hash ^ *byte as u32).wrapping_mul(16_777_619);
+    plain.iter().fold(2_166_136_261, mix)
+}
 
 /// Seeded random numbers (SplitMix64), so one seed always gives the same planet.
 #[derive(Serialize, Deserialize)]
@@ -263,6 +271,11 @@ impl Game {
         }
     }
 
+    /// Real seconds that each tick takes at the pace of this world.
+    pub fn real_seconds_per_tick(&self) -> f32 {
+        REAL_SECONDS_PER_TICK / (PACE * self.world.pace)
+    }
+
     /// Whether a glacier is close enough to an open portal to go through.
     pub fn is_at_portal(&self, slot: usize) -> bool {
         let (centres, glacier) = (&self.planet.tiles.centres, &self.glaciers[slot]);
@@ -286,10 +299,7 @@ impl Game {
 
     /// A number that two copies of a planet only share when they are the same in every bit.
     pub fn fingerprint(&self) -> u32 {
-        let plain = postcard::to_stdvec(self).expect("plain numbers and lists");
-        // FNV-1a
-        let mix = |hash: u32, byte: &u8| (hash ^ *byte as u32).wrapping_mul(16_777_619);
-        plain.iter().fold(2_166_136_261, mix)
+        hash(self)
     }
 
     /// Carries on from a snapshot. None if it is damaged, or made by different rules.
@@ -415,6 +425,9 @@ impl Game {
 
     /// A person sets out on the planet as it is by now, this many hexagons wide.
     fn set_out_again(&mut self, slot: usize, width: u16) {
+        if slot > self.glaciers.len() || slot >= pack::SLOTS {
+            return;
+        }
         if slot < self.glaciers.len() {
             self.leave_planet(slot);
         }

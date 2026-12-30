@@ -1,0 +1,16 @@
+[package]
+name = "server"
+version = "0.1.0"
+edition = "2024"
+description = "Keeps the shared planets of Glacier Simulator going"
+
+[dependencies]
+sim = { path = "../sim" }
+postcard = { version = "1", features = ["use-std"] }
+tungstenite = "0.30"
+
+[profile.release]
+lto = true
+
+[profile.dev]
+opt-level = 3

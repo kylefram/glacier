@@ -3,6 +3,7 @@ import { Game } from "../pkg/sim.js";
 import { Board } from "./board";
 import { readClimate } from "./look";
 import { PlanetMap } from "./map";
+import { dial, type Line, SERVER, TOO_LATE } from "./net";
 import { number, text } from "./params";
 import { keep, kept, load, remove, type Save, store, visited } from "./save";
 import { PlanetScene } from "./scene";
@@ -17,7 +18,7 @@ const query = new URLSearchParams(location.search);
 const fast = $("fast");
 /** How many times faster than real time to run: the developer's button, or 1. */
 const warp = () => (fast.ariaPressed === "true" ? 3 : 1);
-fast.hidden = !import.meta.env.DEV;
+fast.hidden = !import.meta.env.DEV || !!SERVER;
 fast.onclick = () => (fast.ariaPressed = String(fast.ariaPressed !== "true"));
 const renderer = new WebGLRenderer({ canvas: $<HTMLCanvasElement>("view"), antialias: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
@@ -66,6 +67,10 @@ let gained = 0;
 let starts = 0;
 /** A planet is being rebuilt, so there is nothing to play or save yet. */
 let loading = true;
+/** To the server, when playing on one. */
+let line: Line | undefined;
+/** How many of the player's orders the server has carried out so far. */
+let done = 0;
 /** Milliseconds of work before the page may draw again. */
 const SLICE = 40;
 
@@ -131,6 +136,30 @@ async function start(nextWorld: World, nextSeed: number, width?: number): Promis
     saved.commands.push([tick, -4 - width]);
   }
 
+  enter(fresh, saved, left, nextWorld, nextSeed);
+}
+
+/** Joins a planet on the server, where the player's glacier has its place, or sets out if they are new. */
+async function join(to: World): Promise<void> {
+  const mine = ++starts;
+  loading = true;
+  line?.close();
+  const bar = $<HTMLProgressElement>("loading");
+  bar.hidden = false;
+  bar.removeAttribute("value"); // nobody knows how long
+  const wanted = () => mine === starts;
+  const answer = await dial(to.name, wanted, () => wanted() && !game.is_burnt && join(to));
+  if (!answer) return;
+  const [fresh, nextLine] = answer;
+  // Someone new sets out with the first frame.
+  while (wanted() && !fresh.waiting) await new Promise((resolve) => setTimeout(resolve, 20));
+  if (!wanted()) return nextLine.close(), fresh.free();
+  fresh.tick();
+  [line, done] = [nextLine, fresh.done];
+  enter(fresh, { ticks: 0, seenAt: Date.now(), commands: [] }, 0, to, 0);
+}
+
+function enter(fresh: Game, saved: Save, left: number, nextWorld: World, nextSeed: number) {
   const old = game;
   [game, save, unspent, world, seed] = [fresh, saved, left, nextWorld, nextSeed];
   closeMenu();
@@ -140,7 +169,7 @@ async function start(nextWorld: World, nextSeed: number, width?: number): Promis
   old?.free();
   // The address always names this planet, so a reload or shared link gives the same one.
   query.set("world", world.name);
-  query.set("seed", String(seed));
+  if (!SERVER) query.set("seed", String(seed));
   history.replaceState(null, "", `?${query}`);
   loading = false;
   last = Date.now();
@@ -163,21 +192,22 @@ function show() {
 
 /** Keeps the whole game as it is now, so that opening it again is quick. */
 function photograph() {
-  if (loading || game.is_burnt) return;
+  if (SERVER || loading || game.is_burnt) return;
   keep(world.name, { seed, ticks: save.ticks, given: save.commands.length, game: game.snapshot() });
 }
 setInterval(photograph, 60_000);
 document.addEventListener("visibilitychange", () => document.hidden && photograph());
 
 function remember() {
-  if (loading) return;
+  if (SERVER || loading) return;
   save.seenAt = Date.now() - (unspent / warp()) * 1000;
   store(world.name, seed, save);
 }
 addEventListener("pagehide", remember);
 
-/** Everything the player does goes through here, so that it is saved. */
+/** Everything the player does goes through here, so that it is saved, or sent to the server. */
 function command(order: number) {
+  if (SERVER) return line?.send(order);
   game.obey(order);
   save.commands.push([save.ticks, order]);
   remember();
@@ -189,7 +219,7 @@ function select(tile: number) {
   if (loading || end.open) return;
   const before = board.path.at(-1);
   command(tile);
-  if (tile !== before && board.path.at(-1) === before) scene?.float(board.centre(tile), "✕", HARM);
+  if (!SERVER && tile !== before && board.path.at(-1) === before) scene?.float(board.centre(tile), "✕", HARM);
 }
 
 $("recenter").onclick = () => scene?.recenter();
@@ -273,6 +303,14 @@ $("again").onclick = () => {
 
 /** Sets out on the planet of a world as it is by now, or on a new one if there is none. */
 function setOut(to: World, width: number) {
+  if (SERVER) {
+    closeMenu();
+    // The server knows how wide a traveller may arrive.
+    if (game && to === world && !game.is_burnt) return command(-5);
+    if (game && !game.is_over) command(-4);
+    end.close();
+    return void join(to);
+  }
   if (game?.is_burnt) remove(world.name, seed);
   else if (game && to === world) {
     command(-4 - width);
@@ -313,7 +351,8 @@ let last = Date.now();
 let mapDrawn = 0;
 let remembered = 0;
 const askedWorld = WORLDS.find(({ name }) => name === query.get("world"));
-if (asked && /^\d+$/.test(asked)) await start(askedWorld ?? WORLDS[0], Number(asked) >>> 0);
+if (SERVER) askedWorld ? join(askedWorld) : openMenu(false);
+else if (asked && /^\d+$/.test(asked)) await start(askedWorld ?? WORLDS[0], Number(asked) >>> 0);
 else {
   const [name, lastSeed] = load.last() ?? [];
   const lastWorld = WORLDS.find((world) => world.name === name);
@@ -329,6 +368,12 @@ function frame(now: number) {
   const seconds = Math.max(Date.now() - last, 0) / 1000;
   last = Date.now();
   if (!game.is_burnt) unspent += seconds * warp();
+  if (SERVER) {
+    // As far as the server allows and no further, but not much behind it either.
+    const behind = game.waiting * game.real_seconds_per_tick;
+    if (behind > TOO_LATE || game.astray) return void join(world);
+    unspent = Math.max(Math.min(unspent, behind), behind - 0.3);
+  }
   let ticked = false;
   let [melted, grew, cut] = [false, false, 0];
   const began = performance.now();
@@ -353,6 +398,14 @@ function frame(now: number) {
     if (game.widths > widths) grew = true;
   }
   if (ticked) {
+    if (game.done !== done) {
+      done = game.done;
+      if (end.open && !game.is_over) {
+        end.close();
+        show();
+      }
+      refreshPlan();
+    }
     if (now - remembered > 1000) {
       remembered = now;
       remember();
