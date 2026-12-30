@@ -1,8 +1,8 @@
 //! How hot the planet is. The heat eases from one turning point to the next, never quite the same way
 //! twice, until the sun swells. Times are in real minutes since the glacier set out.
 
-use crate::Rng;
 pub use crate::params::climate::*;
+use crate::{Rng, World};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
@@ -29,15 +29,19 @@ fn ease(from: f32, to: f32, x: f32) -> f32 {
 }
 
 impl Sun {
-    pub fn new(rng: &mut Rng) -> Self {
-        let life = rng.range(LIFE);
-        let cold = rng.range(COLD_HEAT);
+    pub fn new(rng: &mut Rng, world: &World) -> Self {
+        let life = LIFE * world.life * rng.between(0.95, 1.05);
+        let lit = |heat: f32| {
+            let middle = 0.5 * (MILD_HEAT.0 + MILD_HEAT.1);
+            (middle + (heat - middle) * world.swings + world.warmth).clamp(0.0, 0.95)
+        };
+        let cold = lit(rng.range(COLD_HEAT));
         let mut turns = vec![(0.0, cold), (COLD_START, cold)];
         let mut minute = COLD_START;
         // The first thaw is a mild one, to learn from.
         let (mut hot_next, mut mild) = (true, true);
         while minute < life {
-            minute += rng.range(GAP);
+            minute += rng.range(GAP) * world.gaps;
             let heat = if mild {
                 MILD_HEAT
             } else if hot_next {
@@ -45,7 +49,7 @@ impl Sun {
             } else {
                 COLD_HEAT
             };
-            turns.push((minute, rng.range(heat)));
+            turns.push((minute, lit(rng.range(heat))));
             // A mild spell can lead either way. Hot and cold otherwise take turns.
             hot_next = if mild { rng.unit() < 0.5 } else { !hot_next };
             mild = !mild && rng.unit() < MILD_CHANCE;
@@ -95,7 +99,7 @@ mod tests {
     fn the_heat_swings_without_jumps_from_a_cold_start_to_a_burning_end() {
         let (mut icy, mut hot, mut mild) = (0, 0, 0);
         for seed in 0..200 {
-            let sun = Sun::new(&mut Rng::new(seed));
+            let sun = Sun::new(&mut Rng::new(seed), &World::default());
             let mut last = sun.climate(0.0).heat;
             let mut minute = 0.0;
             while minute < sun.life {
@@ -121,7 +125,7 @@ mod tests {
 
     #[test]
     fn the_forecast_comes_true() {
-        let sun = Sun::new(&mut Rng::new(3));
+        let sun = Sun::new(&mut Rng::new(3), &World::default());
         for i in 0..500 {
             let minute = i as f32 * 0.1;
             let (wait, heat) = sun.forecast(minute);

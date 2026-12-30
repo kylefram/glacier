@@ -63,6 +63,30 @@ function future(): Shape[] {
   return [...spires, ...rings];
 }
 
+/** Dark towers with magma running through them, packed so that hexagons join up. */
+function mega(): Shape[] {
+  const [tower, magma, block, light] = shades("MEGA");
+  const plate: Shape = [new THREE.CylinderGeometry(0.56, 0.58, 0.16, 6).translate(0, 0.08, 0), block];
+  return [plate, ...spots(5).flatMap(({ i, x, z, more }): Shape[] => {
+    const [wide, tall] = [0.2 - 0.02 * i, i ? 0.35 + 0.6 * more : 1.2];
+    return [
+      [box(x, z, wide, tall), i % 2 ? block : tower],
+      [box(x, z, wide * 1.12, 0.05, wide * 1.12, tall * 0.45), magma],
+      [box(x, z, wide * 0.5, 0.06, wide * 0.5, tall), i % 2 ? magma : light],
+    ];
+  })];
+}
+
+/** A ring of light that stands over the stones. */
+function portal(): Shape[] {
+  const [ring, inside] = shades("PORTAL");
+  return [
+    [new THREE.TorusGeometry(0.42, 0.06, 8, 32).translate(0, 0.6, 0), ring],
+    [new THREE.CylinderGeometry(0.38, 0.38, 0.02, 32).rotateX(Math.PI / 2).translate(0, 0.6, 0), inside],
+    [new THREE.CylinderGeometry(0.03, 0.12, 6, 8).translate(0, 3.9, 0), ring],
+  ];
+}
+
 /** A few animals grazing together. */
 function animals(): Shape[] {
   const color = text("models", "ANIMAL");
@@ -88,7 +112,8 @@ function stones(): Shape[] {
   });
 }
 
-const boulder = (): Shape[] => [[new THREE.SphereGeometry(0.5, 9, 6).translate(0, 0.35, 0), text("models", "METEORITE")]];
+/** White, to be tinted. */
+const boulder = (): Shape[] => [[new THREE.SphereGeometry(0.5, 9, 6).translate(0, 0.35, 0), "#ffffff"]];
 
 function merge(shapes: Shape[]): THREE.BufferGeometry {
   const parts = shapes.map(([geometry, color]) => {
@@ -103,25 +128,26 @@ function merge(shapes: Shape[]): THREE.BufferGeometry {
   return mergeGeometries(parts);
 }
 
-const SHAPES = { town, city, metropolis, future, animals, road, car, stones, boulder };
+const SHAPES = { town, city, metropolis, future, mega, portal, animals, road, car, stones, boulder };
 const UP = new THREE.Vector3(0, 1, 0);
-const MOST = number("view", "MOST_BUILDINGS");
+export const MOST = number("view", "MOST_BUILDINGS");
 
 /** Draws one kind of thing wherever it stands. */
 export class Standing {
   readonly mesh: THREE.InstancedMesh;
 
-  constructor(kind: keyof typeof SHAPES, private tileWidth: number) {
+  constructor(kind: keyof typeof SHAPES, private tileWidth: number, private most = MOST) {
     const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8 });
     if (kind === "future") material.emissive.set("#0b2f4a"); // it glows a little, even at dusk
-    this.mesh = new THREE.InstancedMesh(merge(SHAPES[kind]()), bend(material, { name: kind }), MOST);
+    this.mesh = new THREE.InstancedMesh(merge(SHAPES[kind]()), bend(material, { name: kind }), most);
+    if (kind === "portal") material.emissive.set("#5a1fb0");
     this.mesh.count = 0;
   }
 
   /** `at` is a flat list of directions, `surface` gives the drawn height of the ground there, and `size` how large each one is,
    *  or how wide and how tall. With `spin` each is turned its own way, always the same in one place. */
-  place(at: Float32Array, surface: (dirs: Float32Array) => Float32Array, size: (i: number) => number | [number, number] = () => 1, spin = false) {
-    this.mesh.count = Math.min(at.length / 3, MOST);
+  place(at: Float32Array, surface: (dirs: Float32Array) => Float32Array, size: (i: number) => number | [number, number] = () => 1, spin = false, tint?: (i: number) => THREE.Color) {
+    this.mesh.count = Math.min(at.length / 3, this.most);
     const heights = surface(at);
     const matrix = new THREE.Matrix4();
     const turn = new THREE.Quaternion();
@@ -133,13 +159,15 @@ export class Standing {
       if (spin) turn.multiply(own.setFromAxisAngle(UP, (pos.x + pos.y + pos.z) * 9999));
       const [wide, tall] = [size(i)].flat();
       this.mesh.setMatrixAt(i, matrix.compose(pos.multiplyScalar(1 + heights[i]), turn, scale.set(wide, tall ?? wide, wide).multiplyScalar(this.tileWidth)));
+      if (tint) this.mesh.setColorAt(i, tint(i));
     }
     this.mesh.instanceMatrix.needsUpdate = true;
+    if (tint && this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
   }
 
   /** Lays one along each of these lines, from end to end or, if it is not `stretched`, in its middle. */
   along(lines: [from: THREE.Vector3, to: THREE.Vector3][], stretched: boolean, tint?: (i: number) => THREE.Color) {
-    this.mesh.count = Math.min(lines.length, MOST);
+    this.mesh.count = Math.min(lines.length, this.most);
     const matrix = new THREE.Matrix4();
     const [side, up, ahead, middle] = Array.from({ length: 4 }, () => new THREE.Vector3());
     const scale = new THREE.Vector3();

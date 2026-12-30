@@ -15,11 +15,15 @@ pub const BARE: u8 = 0;
 pub const GRASS: u8 = 1;
 pub const FOREST: u8 = 2;
 pub const FARM: u8 = 3;
+pub const MEGA: u8 = 8;
 
 #[derive(Serialize, Deserialize)]
 pub struct Life {
-    /// 0 for bare ground, then grass, forest, farm, town, city, metropolis and city of the future.
+    /// 0 for bare ground, then grass, forest, farm, town, city, metropolis, city of the
+    /// future and mega-city.
     pub stage: Vec<u8>,
+    /// The town that each built hexagon belongs to, or did.
+    pub owner: Vec<u32>,
     /// Hexagons that have lived. Some may have died since the last look.
     alive: Vec<u32>,
     listed: Vec<bool>,
@@ -30,6 +34,7 @@ impl Default for Life {
     fn default() -> Self {
         Self {
             stage: vec![BARE; TILE_COUNT],
+            owner: vec![0; TILE_COUNT],
             alive: Vec::new(),
             listed: vec![false; TILE_COUNT],
             people: People::default(),
@@ -54,6 +59,7 @@ impl Life {
             Cover::City,
             Cover::Metropolis,
             Cover::Future,
+            Cover::Mega,
         ];
         (self.stage[tile] > BARE).then(|| covers[self.stage[tile] as usize - 1])
     }
@@ -73,7 +79,8 @@ impl Life {
         &self.alive
     }
 
-    fn sprout(&mut self, tile: usize) {
+    fn sprout(&mut self, planet: &mut Planet, tile: usize) {
+        planet.soil[tile] = true;
         self.build(tile, GRASS);
     }
 
@@ -114,7 +121,7 @@ impl Life {
             let ring = planet.tiles.neighbours[tile].iter();
             let alive = ring.filter(|&&t| self.stage[t] > BARE).count();
             if rng.unit() < SPROUTS + SPREADS * alive as f32 {
-                self.sprout(tile);
+                self.sprout(planet, tile);
             }
         }
 
@@ -130,7 +137,7 @@ impl Life {
             if green {
                 self.spread(rng, climate, planet, tile);
             }
-            if !damp && warmth > SCORCHING && rng.unit() < DIES {
+            if stage < MEGA && !damp && warmth > SCORCHING && rng.unit() < DIES {
                 // Buildings are left to the sand all at once.
                 self.stage[tile] = if stage > FARM { BARE } else { stage - 1 };
                 planet.desert[tile] = self.stage[tile] == BARE;
@@ -171,7 +178,7 @@ impl Life {
             && rng.unit() < CREEPS
             && self.takes(rng, climate, planet, beside)
         {
-            self.sprout(beside);
+            self.sprout(planet, beside);
         }
         if rng.unit() < SEEDS {
             let mut blown = || rng.between(-1.0, 1.0) * SEEDS_REACH * TILE_WIDTH;
@@ -180,7 +187,7 @@ impl Life {
                 .tiles
                 .at((planet.tiles.centres[tile] + aside).normalize());
             if self.takes(rng, climate, planet, far) {
-                self.sprout(far);
+                self.sprout(planet, far);
             }
         }
     }
@@ -200,6 +207,7 @@ mod tests {
     #[test]
     fn life_follows_water_outlasts_an_ice_age_and_dies_with_the_desert() {
         let mut planet = Planet::new(4);
+        planet.shut_rifts();
         let (mut rng, mut life) = (Rng::new(4), Life::default());
         let mut minute = 0.0;
         let mut turns = |planet: &mut Planet, life: &mut Life, heat: f32, minutes: f32, water| {

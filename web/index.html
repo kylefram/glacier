@@ -19,6 +19,8 @@
 
   <div id="glacier" role="meter" aria-label="Width of your glacier, in hexagons"><i></i><b id="widths"></b></div>
 
+  <span id="boost" role="img" aria-label="Extra speed" hidden>⚡</span>
+
   <div id="planet">
     <span id="sun" aria-hidden="true"></span>
     <div id="thermometer" role="meter" aria-label="Heat of the planet" aria-valuemin="0" aria-valuemax="100"><i><b id="mercury"></b></i><span id="snows">❄️</span><span id="boils">♨️</span><span id="forecast"></span></div>
@@ -30,10 +32,14 @@
     <button id="fast" class="round" type="button" aria-label="Extra fast, for developers" aria-pressed="false" hidden>⏩</button>
   </div>
 
-  <progress id="loading" max="1" value="0" aria-label="Catching up with your planet"></progress>
+  <main id="menu" aria-label="Choose a planet"></main>
+  <button id="stay" class="round" type="button" aria-label="Stay on this planet">✕</button>
+
+  <progress id="loading" max="1" value="0" hidden aria-label="Catching up with your planet"></progress>
 
   <dialog id="end" aria-label="Your glacier is gone">
     <p id="fate"></p>
+    <button id="leave" class="round" type="button" aria-label="Choose another planet">🪐</button>
     <button id="again" class="round" type="button" aria-label="Begin again on a new planet">↻</button>
   </dialog>
 

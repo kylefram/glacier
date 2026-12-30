@@ -27,8 +27,8 @@ struct Story {
     /// When it first gained, was 2, 5, 10, 20 and 30 wide.
     wide: [Option<f32>; 6],
     /// When there was first a river, a sea of 300 hexagons, 100 of forest, a herd, a town, a road, a
-    /// city, a metropolis, a city of the future, and a range.
-    seen: [Option<f32>; 10],
+    /// city, a metropolis, a city of the future, a range, a mega-city, and an open portal.
+    seen: [Option<f32>; 12],
     /// Longest stretch without gaining, and longest nearly at a standstill, in minutes.
     dull: f32,
     still: f32,
@@ -36,6 +36,7 @@ struct Story {
     phases: [[f32; 4]; PHASES.len()],
     sea: f32,
     alive: f32,
+    mega: f32,
     slowest: f32,
     /// Ticks that took more than 8 ms, for each 1000.
     slow: f32,
@@ -119,6 +120,8 @@ fn play(seed: u32, player: Player, most: f32, log: bool) -> Story {
                 game.life.count(6) > 0,
                 game.life.count(7) > 0,
                 game.planet.basalt.iter().filter(|&&b| b).count() > 500,
+                game.life.count(8) > 0,
+                !game.planet.portals.is_empty(),
             ];
             for (seen, there) in story.seen.iter_mut().zip(there) {
                 if there {
@@ -131,7 +134,8 @@ fn play(seed: u32, player: Player, most: f32, log: bool) -> Story {
             let gone = rivals.iter().filter(|g| g.has_melted()).count() as f32;
             story.gone += (gone - story.gone) * 150.0 / ticks as f32;
             story.sea = story.sea.max(game.planet.count_sea() as f32);
-            let alive: usize = (1..=7).map(|s| game.life.count(s)).sum();
+            story.mega = story.mega.max(game.life.count(8) as f32);
+            let alive: usize = (1..=8).map(|s| game.life.count(s)).sum();
             story.alive = story.alive.max(alive as f32);
             if log && ticks.is_multiple_of(750) {
                 println!(
@@ -144,7 +148,7 @@ fn play(seed: u32, player: Player, most: f32, log: bool) -> Story {
                     g.speed / TILE_WIDTH / 2.4,
                     game.planet.count_sea(),
                     game.planet.vapour,
-                    [1, 2, 3, 4, 5, 6, 7].map(|s| game.life.count(s)),
+                    [1, 2, 3, 4, 5, 6, 7, 8].map(|s| game.life.count(s)),
                 );
             }
         }
@@ -240,7 +244,7 @@ fn main() {
             when(&|s| s.wide[5]),
         );
         println!(
-            "   river {}, sea {}, forest {}, herd {}, town {}, road {}, city {}, metropolis {}, future {}, range {}",
+            "   river {}, sea {}, forest {}, herd {}, town {}, road {}, city {}, metropolis {}, future {}, range {}, mega {} (most {:.0}), portal {}",
             when(&|s| s.seen[0]),
             when(&|s| s.seen[1]),
             when(&|s| s.seen[2]),
@@ -251,6 +255,9 @@ fn main() {
             when(&|s| s.seen[7]),
             when(&|s| s.seen[8]),
             when(&|s| s.seen[9]),
+            when(&|s| s.seen[10]),
+            mid(&|s| s.mega),
+            when(&|s| s.seen[11]),
         );
         println!(
             "   longest without food {:.1} min, standing still {:.1} | most sea {:.0}, most alive {:.0} | slowest tick {:.0} ms, {:.1} in 1000 over 8 ms | {:.0} tails cut, slowest click {:.0} ms",

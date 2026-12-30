@@ -16,15 +16,15 @@ pub mod town;
 mod wasm;
 
 use climate::{Climate, Sun};
-use glacier::{DeadIce, Glacier};
+use glacier::{DeadIce, Glacier, Steer};
 use glam::Vec3;
 use life::Life;
 use params::BUILD;
-use params::food::{FRESH_SNOW, HERD, ICE, LIFE, METEORITE};
+use params::food::{FILLING, FRESH_SNOW, HERD, ICE, LIFE};
 pub use params::game::*;
 use params::glacier::MAGMA_BURNS;
 use params::rival::{CARELESS, FORESIGHT, THINKS_EVERY};
-use planet::{CRATER, METEORS, METEORS_NEAR, METEORS_SIGHT};
+use planet::{CRATER, METEORS, METEORS_CALM, METEORS_EARLY, METEORS_NEAR, METEORS_SIGHT};
 use planet::{DAMP_EVERY, FIRST_DRIFTS, FIRST_NEAR, FIRST_WATER, ICE_CUTS, Planet};
 use serde::{Deserialize, Serialize};
 use tiles::TILE_WIDTH;
@@ -59,32 +59,76 @@ impl Rng {
     }
 }
 
-/// Permafrost up to `off` from a pole, about to set out away from it.
-fn set_out(rng: &mut Rng, planet: &Planet, pole: Vec3, off: f32, others: &[Glacier]) -> Glacier {
+/// Permafrost up to `off` from a pole, about to set out away from it. None if there seems to be no room.
+fn set_out(
+    rng: &mut Rng,
+    planet: &Planet,
+    pole: Vec3,
+    off: f32,
+    others: &[Glacier],
+) -> Option<Glacier> {
     let tiles = planet.tiles;
     let mut aside = || rng.between(-off, off);
-    let tile = loop {
+    let mut free = (0..1000).filter_map(|_| {
         let tile = tiles.at((pole + Vec3::new(aside(), 0.0, aside())).normalize());
         let near = |g: &Glacier| g.pos.distance(tiles.centres[tile]) < START_APART;
         let ring = &tiles.neighbours[tile];
-        if !tiles.is_peak(tile)
+        let free = !tiles.is_peak(tile)
             && !ring.iter().any(|&t| tiles.is_peak(t))
             && !planet.under_ice[tile]
-            && !others.iter().any(|g| !g.has_melted() && near(g))
-        {
-            break tile;
-        }
-    };
+            && !others.iter().any(|g| !g.has_melted() && near(g));
+        free.then_some(tile)
+    });
+    let tile = free.next()?;
     let ring = tiles.neighbours[tile].iter().copied();
     let from = ring.max_by(|&a, &b| {
         let near = |t: usize| tiles.centres[t].dot(pole);
         near(a).total_cmp(&near(b))
     });
-    Glacier::new(tiles, from.expect("six neighbours"), tile)
+    Some(Glacier::new(tiles, from?, tile))
+}
+
+/// What sets a planet and its sun apart from the normal ones. Multiples of the numbers in params.csv,
+/// but for the warmth, which is added.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct World {
+    /// Of the sun, which a whole galaxy shares: how long it lives, how far the heat swings, and how long
+    /// each swing takes.
+    pub life: f32,
+    pub swings: f32,
+    pub gaps: f32,
+    /// Of the planet alone.
+    pub pace: f32,
+    pub rivals: f32,
+    pub warmth: f32,
+    pub rifts: f32,
+    pub meteors: f32,
+}
+
+impl Default for World {
+    fn default() -> Self {
+        Self::from([1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0])
+    }
+}
+
+impl From<[f32; 8]> for World {
+    fn from([life, swings, gaps, pace, rivals, warmth, rifts, meteors]: [f32; 8]) -> Self {
+        Self {
+            life,
+            swings,
+            gaps,
+            pace,
+            rivals,
+            warmth,
+            rifts,
+            meteors,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
 pub struct Game {
+    pub world: World,
     pub planet: Planet,
     pub life: Life,
     pub sun: Sun,
@@ -95,6 +139,10 @@ pub struct Game {
     pub glaciers: Vec<Glacier>,
     /// Tails that were cut off and have not thawed yet, the longest first when cut.
     pub dead: Vec<DeadIce>,
+    /// The player took a meteorite in the last tick, and whether it gives speed rather than width.
+    pub rock: Option<bool>,
+    /// The player ate the last of a mega-city in the last tick, which opened a portal.
+    pub opened: bool,
     /// Mass the player lost with a tail cut off in the last tick.
     pub cut: f32,
     /// Where glaciers ran into each other in the last tick, and whether one was absorbed, not just cut.
@@ -109,28 +157,41 @@ pub struct Game {
 
 impl Game {
     pub fn new(seed: u32) -> Self {
+        Self::on(World::default(), seed, 1.0)
+    }
+
+    /// A new game on the planet that belongs to this seed, with a glacier this many hexagons wide.
+    pub fn on(world: World, seed: u32, width: f32) -> Self {
         let mut rng = Rng::new(seed);
-        let sun = Sun::new(&mut rng);
+        let sun = Sun::new(&mut rng, &world);
         let mut planet = Planet::new(seed);
+        planet.restless = world.rifts;
         planet.drift(&mut rng, FIRST_DRIFTS, FIRST_WATER, FIRST_NEAR);
         let pole = if rng.unit() < 0.5 {
             Vec3::Y
         } else {
             Vec3::NEG_Y
         };
-        let mut glaciers = vec![set_out(&mut rng, &planet, pole, START_NEAR, &[])];
-        for i in 0..RIVALS {
+        let mut glaciers = vec![set_out(&mut rng, &planet, pole, START_NEAR, &[]).expect("room")];
+        glaciers[0].arrive(width);
+        for i in 0..(RIVALS as f32 * world.rivals).round() as usize {
             let pole = if i % 2 == 0 { pole } else { -pole };
-            let rival = set_out(&mut rng, &planet, pole, START_FAR, &glaciers);
+            let rival = set_out(&mut rng, &planet, pole, START_FAR, &glaciers).expect("room");
             glaciers.push(rival);
         }
+        for glacier in &mut glaciers {
+            glacier.settle(&mut planet);
+        }
         Self {
+            world,
             glaciers,
             climate: sun.climate(0.0),
             life: Life::default(),
             planet,
             sun,
             dead: Vec::new(),
+            rock: None,
+            opened: false,
             cut: 0.0,
             meetings: Vec::new(),
             absorbed: false,
@@ -138,6 +199,14 @@ impl Game {
             rng,
             ticks: 0,
         }
+    }
+
+    /// Whether the player is close enough to an open portal to go through.
+    pub fn is_at_portal(&self) -> bool {
+        let centres = &self.planet.tiles.centres;
+        let reach = self.me().size() + 1.5 * TILE_WIDTH;
+        let near = |&t: &u32| centres[t as usize].distance(self.me().pos) < reach;
+        !self.is_over() && self.planet.portals.iter().any(near)
     }
 
     /// The player's glacier.
@@ -170,9 +239,33 @@ impl Game {
         self.me().has_melted() || self.planet_is_dead()
     }
 
+    /// Turns at the next hexagon, or goes straight on from there. Quick turns follow one another, but
+    /// anything longer that was planned is dropped.
+    pub fn steer(&mut self, steer: Steer) {
+        let tiles = self.planet.tiles;
+        let me = &mut self.glaciers[0];
+        if steer == Steer::Straight || me.course.len() > QUICK_TURNS {
+            me.course.clear();
+        }
+        let (from, tile) = me.at_end(tiles);
+        let to = tiles.exit(from, tile, steer);
+        if steer != Steer::Straight && !tiles.is_peak(to) {
+            me.course.push_back(to);
+        }
+    }
+
     /// Leads the course on from its end to `tile`, the most direct way. Picking a hexagon on the course or
     /// close beside it cuts it back to there instead. Does nothing when there is no way.
-    pub fn select(&mut self, tile: usize) {
+    pub fn select(&mut self, mut tile: usize) {
+        if self.planet.portals.contains(&(tile as u32)) {
+            // As far as the ground beside it.
+            let centres = &self.planet.tiles.centres;
+            let away = |&t: &usize| centres[t].distance(self.me().pos);
+            let ring = self.planet.tiles.neighbours[tile].iter().copied();
+            tile = ring
+                .min_by(|a, b| away(a).total_cmp(&away(b)))
+                .unwrap_or(tile);
+        }
         let centres = &self.planet.tiles.centres;
         let gap = |t: usize| centres[t].distance(centres[tile]) / TILE_WIDTH;
         // The whole path, which begins with the hexagon it is about to enter.
@@ -197,6 +290,8 @@ impl Game {
         }
         self.ticks += 1;
         self.impact = None;
+        self.rock = None;
+        self.opened = false;
         self.cut = 0.0;
         self.meetings.clear();
         self.climate = self.sun.climate(self.minute());
@@ -212,8 +307,7 @@ impl Game {
                 if self.glaciers[i].has_melted() {
                     continue;
                 }
-                self.feed(i);
-                if let Some((dead, lost)) = self.glaciers[i].cut() {
+                if let Some((dead, lost)) = self.glaciers[i].cut(&self.planet) {
                     self.leave(dead);
                     if i == 0 {
                         self.cut += lost;
@@ -221,11 +315,45 @@ impl Game {
                 }
             }
             self.meet();
+            // Last, as it takes over the ice that a head has run into.
+            for i in 0..self.glaciers.len() {
+                if !self.glaciers[i].has_melted() {
+                    self.feed(i);
+                }
+            }
             for i in 1..self.glaciers.len() {
                 if self.glaciers[i].has_melted() && !self.glaciers[i].trail.is_empty() {
                     let dead = self.glaciers[i].bury();
                     self.leave(dead);
                 }
+            }
+        }
+    }
+
+    /// Magma that ran into a body cuts off the tail there. The head only burns.
+    fn sever(&mut self) {
+        let scorched = std::mem::take(&mut self.planet.scorched);
+        for i in 0..self.glaciers.len() {
+            let glacier = &mut self.glaciers[i];
+            if glacier.has_melted() {
+                continue;
+            }
+            let hits = scorched.iter().filter_map(|&t| {
+                let place = self.planet.tiles.centres[t as usize];
+                Some((glacier.holds(self.planet.ice[t as usize])?, place))
+            });
+            // One cut each turn is enough: the one nearest the head.
+            let Some((at, place)) = hits
+                .filter(|&(at, _)| at >= glacier.front())
+                .min_by_key(|&(at, _)| at)
+            else {
+                continue;
+            };
+            let clear = glacier.size() + 2.0 * TILE_WIDTH;
+            if let Some((dead, lost)) = glacier.cut_at(at, place, clear, f32::MAX) {
+                self.cut += if i == 0 { lost } else { 0.0 };
+                self.meetings.push((place, false));
+                self.leave(dead);
             }
         }
     }
@@ -264,7 +392,11 @@ impl Game {
                 if one.has_melted() || other.has_melted() {
                     continue;
                 }
-                let Some(at) = other.touched(one.pos) else {
+                // Running into any of its ice counts, or coming close to its head.
+                let body = other.holds(self.planet.ice[one.tile]);
+                let near = || other.touched(one.pos, 0.3 * TILE_WIDTH);
+                let head = || near().filter(|&at| at < other.front());
+                let Some(at) = body.or_else(head) else {
                     continue;
                 };
                 let place = one.pos;
@@ -276,17 +408,21 @@ impl Game {
                     let (winner, loser) = if wins { (one, other) } else { (other, one) };
                     let loser_is_player = if wins { b == 0 } else { a == 0 };
                     if winner.mass >= OVERPOWERS * loser.mass {
-                        winner.mass += ABSORBS * std::mem::take(&mut loser.mass);
+                        winner.absorb(loser);
                         self.absorbed |= loser_is_player;
                         self.meetings.push((place, true));
-                    } else if let Some((dead, lost)) = loser.cut_at(0, winner.pos, f32::MAX) {
+                    } else if let Some((dead, lost)) =
+                        loser.cut_at(0, winner.pos, 3.0 * loser.size(), f32::MAX)
+                    {
                         winner.mass += ABSORBS * lost;
                         loser.safe_until = self.ticks + GRACE;
                         self.cut += if loser_is_player { lost } else { 0.0 };
                         self.meetings.push((place, false));
                         self.leave(dead);
                     }
-                } else if let Some((dead, lost)) = other.cut_at(at, place, BITE * one.mass) {
+                } else if let Some((dead, lost)) =
+                    other.cut_at(at, place, 3.0 * other.size(), BITE * one.mass)
+                {
                     one.mass += ABSORBS * lost;
                     if b == 0 {
                         self.cut += lost;
@@ -300,12 +436,28 @@ impl Game {
 
     /// The head takes everything it covers: snow, ice and life.
     fn feed(&mut self, i: usize) {
+        let one = &self.glaciers[i];
+        let mut theirs = one.swept(self.planet.tiles);
+        theirs.retain(|&tile| {
+            let ice = self.planet.ice[tile];
+            let mut others = self.glaciers.iter().enumerate().filter(|&(j, _)| j != i);
+            ice != 0 && tile != one.tile && others.any(|(_, g)| g.holds(ice).is_some())
+        });
         let glacier = &mut self.glaciers[i];
         let reach = glacier.size() + 0.7 * TILE_WIDTH;
         let eaten = self.life.hunt(&self.planet, glacier.shoulder(), reach);
         glacier.mass += HERD * eaten as f32;
-        for tile in glacier.swept(self.planet.tiles) {
-            if std::mem::replace(&mut self.planet.under_ice[tile], true) {
+        let steps = glacier.shoulder_steps();
+        // Only the tip breaks into the ice of others that live.
+        let swept: Vec<usize> = (glacier.swept(self.planet.tiles).into_iter())
+            .filter(|&tile| !theirs.contains(&tile))
+            .collect();
+        glacier.dig(&mut self.planet, &swept);
+        let (before, mut rocks) = (glacier.mass, Vec::new());
+        for tile in swept {
+            let bare = !self.planet.under_ice[tile];
+            glacier.freeze(&mut self.planet, tile, steps);
+            if !bare {
                 continue;
             }
             if self.planet.is_molten(&self.climate, tile) {
@@ -321,37 +473,28 @@ impl Game {
             if stage > life::BARE {
                 glacier.mass += LIFE[stage as usize - 1];
             }
+            if stage == life::MEGA && self.life.has_fallen(tile) {
+                self.planet.open_portal(tile);
+                self.opened |= i == 0;
+            }
             self.planet.meteorites.retain(|&(rock, radius)| {
                 let taken = rock as usize == tile;
-                glacier.mass += if taken { METEORITE * radius } else { 0.0 };
+                if taken {
+                    rocks.push((planet::speeds(rock), radius));
+                }
                 !taken
             });
         }
-    }
-
-    /// The ground is bare again where ice has gone, unless other ice lies there.
-    fn uncover(&mut self, gone: &[Vec3], size: f32) {
-        let Some(&end) = gone.first() else { return };
-        let long = gone.iter().map(|p| p.distance(end)).fold(0.0, f32::max);
-        let living = self.glaciers.iter().map(|g| (&g.trail, g.size()));
-        let dead = self.dead.iter().map(|d| (&d.trail, d.size));
-        let mut near = Vec::new();
-        for (trail, half) in living.chain(dead) {
-            let reach = half + 0.5 * TILE_WIDTH;
-            let close = long + size + TILE_WIDTH + reach;
-            let points = trail.iter().step_by(4);
-            near.extend(
-                points
-                    .filter(|p| p.distance(end) < close)
-                    .map(|&p| (p, reach)),
-            );
+        // The wider it is the less it makes of what it eats.
+        let full = (glacier.widths() as f32 / FILLING).powi(2);
+        let gained = glacier.mass - before;
+        if gained > 0.0 {
+            glacier.mass = before + gained / (1.0 + full);
         }
-        let tiles = self.planet.tiles;
-        for point in gone.iter().step_by(8) {
-            for tile in tiles.within(*point, size + TILE_WIDTH) {
-                let here = tiles.centres[tile];
-                self.planet.under_ice[tile] =
-                    near.iter().any(|(p, reach)| p.distance(here) < *reach);
+        for (speeds, radius) in rocks {
+            glacier.take_rock(speeds, radius);
+            if i == 0 {
+                self.rock = Some(speeds);
             }
         }
     }
@@ -359,9 +502,10 @@ impl Game {
     /// Dead ice turns into water where it lies.
     fn thaw_dead(&mut self) {
         for i in 0..self.dead.len() {
-            let (gone, water) = self.dead[i].thaw(&self.climate);
-            let Some(&end) = gone.first() else { continue };
-            self.uncover(&gone, self.dead[i].size);
+            let Some((end, gone, water)) = self.dead[i].thaw(&self.climate) else {
+                continue;
+            };
+            self.planet.bare(&gone);
             let spring = self.planet.tiles.at(end);
             self.planet.pour(&self.climate, spring, water);
         }
@@ -372,6 +516,7 @@ impl Game {
     fn weather(&mut self, i: usize) {
         let tiles = self.planet.tiles;
         let glacier = &mut self.glaciers[i];
+        glacier.fast = (glacier.fast - planet::TURN).max(0.0);
         let gone = glacier.melt_tail(&self.climate);
         if let Some(sole) = glacier.sole() {
             // It passes in several turns, and each cuts its share.
@@ -381,9 +526,8 @@ impl Game {
             self.planet.grind(sole, glacier.size(), depth);
         }
         let springs = glacier.springs(&self.climate);
-        let size = glacier.size();
         let water = glacier.melt(&self.climate);
-        self.uncover(&gone, size);
+        self.planet.bare(&gone);
         for spring in &springs {
             let share = water / springs.len() as f64;
             self.planet.pour(&self.climate, tiles.at(*spring), share);
@@ -403,13 +547,19 @@ impl Game {
                 Vec3::NEG_Y
             };
             let (rng, planet) = (&mut self.rng, &self.planet);
-            self.glaciers[i] = set_out(rng, planet, pole, START_FAR, &self.glaciers);
+            if let Some(rival) = set_out(rng, planet, pole, START_FAR, &self.glaciers) {
+                self.glaciers[i] = rival;
+                self.glaciers[i].settle(&mut self.planet);
+            }
         }
     }
 
     /// Now and then a meteor strikes.
     fn meteors(&mut self) {
-        if self.rng.unit() > METEORS {
+        // A new planet is still being pelted.
+        let new = (1.0 - self.minute() / METEORS_CALM).max(0.0);
+        let often = 1.0 + (METEORS_EARLY - 1.0) * new;
+        if self.rng.unit() > METEORS * often * self.world.meteors {
             return;
         }
         let near = self.rng.unit() < METEORS_NEAR;
@@ -441,6 +591,7 @@ impl Game {
         self.meteors();
         self.planet
             .turn(&mut self.rng, &self.climate, &mut self.life);
+        self.sever();
         let phase = self.ticks / TICKS_PER_SECOND % DAMP_EVERY;
         if phase == 0 {
             self.planet.find_damp(&self.climate);
@@ -487,6 +638,9 @@ mod tests {
     #[test]
     fn it_feeds_in_the_cold_and_turns_that_into_rivers_seas_and_life() {
         let mut game = Game::new(3);
+        // Both turn snow into vapour.
+        game.planet.shut_rifts();
+        game.world.meteors = 0.0;
         game.glaciers.truncate(1);
         let mut rng = Rng::new(3);
         wander(&mut game, &mut rng, 1000);
@@ -498,7 +652,7 @@ mod tests {
         );
         // Every drop comes from snow it has taken, and none is lost.
         let snow = game.me().water;
-        game.sun = Sun::new(&mut Rng::new(3));
+        game.sun = Sun::new(&mut Rng::new(3), &World::default());
         while game.minute() < 14.0 && !game.is_over() {
             let before = game.me().water;
             wander(&mut game, &mut rng, 1);
@@ -523,6 +677,7 @@ mod tests {
         (g.pos, g.heading, g.mass, g.water) = (start, heading, mass, 50.0);
         g.trail = (0..500).map(back).collect();
         g.laid = 500;
+        game.glaciers[i].settle(&mut game.planet);
     }
 
     #[test]
@@ -536,16 +691,20 @@ mod tests {
         // Side on, halfway along.
         lay(&mut game, 0, at, ahead, 100.0);
         lay(&mut game, 1, on(-30.0), side, 60.0);
+        game.glaciers[1].tile = game.planet.tiles.at(on(-30.0));
         game.meet();
         assert!(game.cut > 5.0 && game.dead.len() == 1 && !game.absorbed);
         assert!((game.me().mass - (100.0 - game.cut)).abs() < 1e-3);
         assert!((game.glaciers[1].mass - (60.0 + ABSORBS * game.cut)).abs() < 1e-3);
 
         // A narrow one cuts a wide one too, but not much mass goes with it.
+        for dead in &mut std::mem::take(&mut game.dead) {
+            game.planet.bare(dead.ice.make_contiguous());
+        }
         lay(&mut game, 0, at, ahead, 500.0);
-        game.glaciers[1].mass = 10.0;
+        lay(&mut game, 1, on(-30.0), side, 10.0);
         game.meet();
-        assert!(game.dead.len() == 2 && game.me().mass == 480.0);
+        assert!(game.dead.len() == 1 && game.me().mass == 480.0);
 
         // Head to head an even match costs the lighter one its tail.
         lay(&mut game, 0, at, ahead, 50.0);
@@ -561,8 +720,154 @@ mod tests {
         // The far heavier one absorbs the other, whoever ran into whom.
         lay(&mut game, 0, at, ahead, 50.0);
         lay(&mut game, 1, on(-1.0), side, 100.0);
+        let widths = game.me().widths() + game.glaciers[1].widths();
         game.meet();
-        assert!(game.absorbed && game.is_over() && game.glaciers[1].mass == 125.0);
+        assert!(game.absorbed && game.is_over());
+        // Their widths add up, and what each had toward its next hexagon counts too.
+        assert!((widths..=widths + 1).contains(&game.glaciers[1].widths()));
+    }
+
+    #[test]
+    fn magma_cuts_off_the_tail_where_it_runs_into_the_body() {
+        let mut game = Game::new(7);
+        game.glaciers.truncate(1);
+        let (at, ahead) = (game.me().pos, game.me().heading);
+        let tile = |k: f32| {
+            game.planet
+                .tiles
+                .at((at - ahead * k * TILE_WIDTH).normalize()) as u32
+        };
+        let (neck, middle) = (tile(1.0), tile(30.0));
+        lay(&mut game, 0, at, ahead, 100.0);
+        let long = game.me().length();
+
+        game.planet.scorched = vec![neck];
+        game.sever();
+        assert!(game.dead.is_empty(), "the head only burns");
+
+        game.planet.scorched = vec![middle];
+        game.sever();
+        assert!(game.cut > 5.0 && game.dead.len() == 1 && game.planet.scorched.is_empty());
+        let left = game.me().length() / TILE_WIDTH;
+        assert!((20.0..30.0).contains(&left) && game.me().length() < long);
+
+        // It does not reach what is left.
+        game.planet.scorched = vec![middle];
+        game.sever();
+        assert_eq!(game.dead.len(), 1);
+    }
+
+    #[test]
+    fn eating_a_whole_mega_city_opens_a_portal() {
+        let mut game = Game::new(7);
+        let place = game.me().shoulder();
+        let city = game.planet.tiles.within(place, 0.8 * TILE_WIDTH);
+        for &tile in &city {
+            game.planet.under_ice[tile] = false;
+        }
+        let far = game.planet.tiles.at(-place);
+        game.life.raise_mega(&[&city[..], &[far]].concat());
+        game.feed(0);
+        assert!(
+            !game.opened && game.planet.portals.is_empty(),
+            "one is left"
+        );
+        for &tile in &city {
+            game.planet.under_ice[tile] = false;
+        }
+        game.life.raise_mega(&city);
+        game.feed(0);
+        assert!(game.opened && game.planet.portals.len() == 1);
+        assert!(game.planet.tiles.is_peak(game.planet.portals[0] as usize));
+    }
+
+    #[test]
+    fn a_portal_can_be_steered_to_and_a_traveller_arrives_wide() {
+        let mut game = Game::on(World::default(), 7, 12.4);
+        assert_eq!(game.me().widths(), 12);
+        assert!(game.me().ice.len() > 200, "with its body");
+        game.glaciers.truncate(1);
+        let here = game.me().pos;
+        let peaks = (0..tiles::TILE_COUNT).filter(|&t| game.planet.tiles.is_peak(t));
+        let away = |t: &usize| game.planet.tiles.centres[*t].distance(here);
+        let peak = peaks.min_by(|a, b| away(a).total_cmp(&away(b))).unwrap();
+        game.planet.open_portal(peak);
+        assert!(!game.is_at_portal());
+        game.select(peak);
+        let end = *game.me().course.back().expect("a way there");
+        assert!(game.planet.tiles.neighbours[peak].contains(&end));
+        while !game.is_at_portal() {
+            game.glaciers[0].mass = 100.0;
+            game.tick();
+            assert!(game.minute() < 30.0);
+        }
+    }
+
+    #[test]
+    fn arrows_turn_it_and_take_over_from_a_path() {
+        let mut game = Game::new(7);
+        let tiles = game.planet.tiles;
+        let far = game.me().pos + game.me().heading * 0.3;
+        game.select(tiles.at(far.normalize()));
+        assert!(game.me().course.len() > QUICK_TURNS);
+        let (tile, next) = (game.me().tile, game.me().next_tile(tiles));
+        game.steer(Steer::Left);
+        let left = tiles.exit(tile, next, Steer::Left);
+        assert_eq!(game.me().course, [left]);
+        game.steer(Steer::Right);
+        assert_eq!(
+            game.me().course,
+            [left, tiles.exit(next, left, Steer::Right)]
+        );
+        while game.me().tile != left {
+            game.tick();
+        }
+        game.steer(Steer::Straight);
+        assert!(game.me().course.is_empty());
+    }
+
+    #[test]
+    fn a_glacier_cuts_into_a_cliff_rather_than_climb_it() {
+        let mut game = Game::new(7);
+        game.glaciers.truncate(1);
+        let (at, ahead) = (game.me().pos, game.me().heading);
+        let on = |k: f32| (at + ahead * k * TILE_WIDTH).normalize();
+        // A plateau 8 levels above it, whose edge lies across the way.
+        let start = game.planet.heights[game.me().tile];
+        for tile in game.planet.tiles.within(on(30.0), 20.0 * TILE_WIDTH) {
+            game.planet.heights[tile] = start + 8.0;
+        }
+        game.select(game.planet.tiles.at(on(30.0)));
+        let (mut last, mut steepest) = (game.me().tile, 0.0_f32);
+        while !game.me().course.is_empty() {
+            game.tick();
+            let tile = game.me().tile;
+            if tile != last {
+                steepest = steepest.max(game.planet.slope(last, tile));
+                last = tile;
+            }
+            assert!(game.minute() < 30.0);
+        }
+        let here = game.planet.heights[last];
+        let around = game.planet.tiles.within(game.me().pos, 5.0 * TILE_WIDTH);
+        let wall = around.iter().map(|&t| game.planet.heights[t]);
+        let wall = wall.fold(0.0, f32::max) - here;
+        println!("steepest step {steepest:.2}, {here:.1} high, walls {wall:.1} above it");
+        assert!(steepest < 1.5 && wall > 2.0);
+    }
+
+    #[test]
+    fn worlds_differ_as_told() {
+        let [normal, other] = [
+            World::default(),
+            World::from([0.5, 1.2, 0.8, 2.0, 0.5, 0.05, 2.0, 1.0]),
+        ]
+        .map(|world| Game::on(world, 5, 1.0));
+        assert_eq!(normal.glaciers.len(), RIVALS + 1);
+        assert_eq!(other.glaciers.len(), RIVALS / 2 + 1);
+        assert!((other.sun.life / normal.sun.life - 0.5).abs() < 1e-3);
+        assert!(other.climate.heat != normal.climate.heat && other.climate.thaw() == 0.0);
+        assert_eq!(other.planet.restless, 2.0);
     }
 
     #[test]
@@ -603,7 +908,8 @@ mod tests {
         let mut game = Game::new(11);
         let (mut widest, mut gone) = (0, 0);
         while game.minute() < 25.0 {
-            game.glaciers[0].mass = 30.0; // whatever happens to the player
+            // Whatever happens to the player, but nobody can absorb it again and again.
+            (game.glaciers[0].mass, game.glaciers[0].safe_until) = (30.0, u32::MAX);
             let before: Vec<bool> = game.glaciers.iter().map(Glacier::has_melted).collect();
             game.tick();
             let died = game.glaciers.iter().zip(before).skip(1);

@@ -11,6 +11,8 @@ const color = (hex: string) => linear(new THREE.Color(hex));
 export class Sky {
   readonly objects: THREE.Object3D[];
   private sun = new THREE.DirectionalLight("#ffffff", 3);
+  /** The colour of this planet's sun. */
+  sunlight = "#ffffff";
   private fill = new THREE.HemisphereLight("#ffffff", "#ffffff", 1.5);
   private stars: THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial>;
 
@@ -35,7 +37,7 @@ export class Sky {
     const zenith = color("#2466b8").lerp(color("#8a7358"), dry * 0.5).lerp(color("#4a1409"), swelling);
     const horizon = color("#a9cdea").lerp(color("#e0bd8c"), dry * 0.8)
       .lerp(color("#dce8f0"), cold * 0.6).lerp(color("#e8602c"), swelling);
-    const sunColor = color("#fff1dc").lerp(color("#ff6a3a"), swelling);
+    const sunColor = color("#fff1dc").lerp(color(this.sunlight), 0.4).lerp(color("#ff6a3a"), swelling);
 
     // The sun keeps its direction as we travel, but stays a little above the horizon.
     const level = SUN.clone().projectOnPlane(at).normalize();

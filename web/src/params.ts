@@ -3,8 +3,8 @@ import init, { params } from "../pkg/sim.js";
 
 await init();
 const rows = params().trim().split(/\r?\n/).slice(1).map((line) => {
-  const [section, name, , value] = line.split(",");
-  return { section, name, value };
+  const [section, name, , value, ...meaning] = line.split(",");
+  return { section, name, value, meaning: meaning.join(",").replace(/^"|"$/g, "") };
 });
 
 export const section = (section: string) => rows.filter((row) => row.section === section);

@@ -12,10 +12,14 @@ export function readClimate(game: Game) {
 }
 export type Climate = ReturnType<typeof readClimate>;
 
+const ROCKS = text("models", "METEORITES").split(" ");
 /** The rocks that meteors left, from the flat list of Game.meteorites(). */
 export function readMeteorites(game: Game) {
   const list = game.meteorites();
-  return Array.from({ length: list.length / 4 }, (_, i) => ({ pos: new Vector3().fromArray(list, i * 4), radius: list[i * 4 + 3] }));
+  return Array.from({ length: list.length / 5 }, (_, i) => {
+    const speeds = list[i * 5 + 4] > 0;
+    return { pos: new Vector3().fromArray(list, i * 5), radius: list[i * 5 + 3], color: ROCKS[speeds ? 0 : 1], sign: speeds ? "⚡" : "⬢" };
+  });
 }
 
 /** The other glaciers that are alive. `threat` is 1 for one that would absorb the player, -1 for prey. */

@@ -2,9 +2,9 @@ import * as THREE from "three";
 import type { Game } from "../pkg/sim.js";
 import { bendPoint, bendUniforms, pick } from "./bend";
 import type { Board } from "./board";
-import { Body, RINGS } from "./body";
+import { IceField } from "./body";
 import { drawn, Ground } from "./ground";
-import { readClimate, readMeteorites, readRivals, type Rival, signOf } from "./look";
+import { linear, readClimate, readMeteorites, readRivals, type Rival, signOf } from "./look";
 import { landUniforms } from "./materials";
 import { Standing } from "./models";
 import { number, text } from "./params";
@@ -12,22 +12,23 @@ import { People } from "./people";
 import { Sky } from "./sky";
 
 const { smoothstep } = THREE.MathUtils;
-const [TUNED_WIDTH, APPARENT_RADIUS, FURTHEST, MAP_ZOOM, DRAG, FLOAT, STRIKE, DEAD_DRAWN, RIVALS_DRAWN, RIVAL_RINGS, LOOKS_AHEAD, TURNS] = [
-  "TUNED_WIDTH", "APPARENT_RADIUS", "FURTHEST", "MAP_ZOOM", "DRAG", "FLOAT", "STRIKE", "DEAD_DRAWN", "RIVALS_DRAWN", "RIVAL_RINGS", "LOOKS_AHEAD", "TURNS",
+const [TUNED_WIDTH, APPARENT_RADIUS, FURTHEST, MAP_ZOOM, DRAG, FLOAT, STRIKE, RIVALS_DRAWN, LOOKS_AHEAD, TURNS, OUT_SMALL, GLOBE_AT] = [
+  "TUNED_WIDTH", "APPARENT_RADIUS", "FURTHEST", "MAP_ZOOM", "DRAG", "FLOAT", "STRIKE", "RIVALS_DRAWN", "LOOKS_AHEAD", "TURNS", "OUT_SMALL", "GLOBE_AT",
 ].map((name) => number("view", name));
+/** The closest view, as a multiple of the usual one. */
+const NEAREST = 0.6;
 
 /** The 3D view of one planet. Call dispose() before making another on the same renderer. */
 export class PlanetScene {
   private scene = new THREE.Scene();
   private camera = new THREE.PerspectiveCamera(70, 1, 0.01, 60);
   private ground: Ground;
-  private body: Body;
   /** For tails that were cut off, the longest ones. */
-  private dead: Body[];
-  private rivals: Body[];
+  private ice: IceField;
   private inSight: Rival[] = [];
   private people: People;
   private stones: Standing;
+  private portals: Standing;
   private boulders: Standing;
   private sky = new Sky();
   private tileWidth: number;
@@ -63,7 +64,9 @@ export class PlanetScene {
     private game: Game,
     private board: Board,
     select: (tile: number) => void,
+    sunlight: string,
   ) {
+    this.sky.sunlight = sunlight;
     this.marks = marks.getContext("2d")!;
     this.tileWidth = game.tile_width;
     this.scale = this.tileWidth / TUNED_WIDTH;
@@ -71,13 +74,12 @@ export class PlanetScene {
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.35;
     this.ground = new Ground(board);
-    this.body = new Body(this.tileWidth, this.surface);
-    this.dead = Array.from({ length: DEAD_DRAWN }, () => new Body(this.tileWidth, this.surface));
-    this.rivals = Array.from({ length: RIVALS_DRAWN }, () => new Body(this.tileWidth, this.surface, text("view", "RIVAL")));
+    this.ice = new IceField(game, this.tileWidth, this.surface);
     this.people = new People(game, this.tileWidth, this.surface);
     this.stones = new Standing("stones", this.tileWidth);
+    this.portals = new Standing("portal", this.tileWidth);
     this.boulders = new Standing("boulder", this.tileWidth);
-    this.scene.add(this.ground.mesh, this.body.mesh, ...[...this.dead, ...this.rivals].map(({ mesh }) => mesh), ...this.people.meshes, this.stones.mesh, this.boulders.mesh, ...this.sky.objects);
+    this.scene.add(this.ground.mesh, this.ice.mesh, ...this.people.meshes, this.stones.mesh, this.portals.mesh, this.boulders.mesh, ...this.sky.objects);
     // Bent shapes are not where Three.js thinks, so it must not skip any.
     this.scene.traverse((object) => (object.frustumCulled = false));
 
@@ -121,7 +123,7 @@ export class PlanetScene {
     canvas.onpointerleave = () => board.hover(undefined);
     canvas.onwheel = (e) => {
       e.preventDefault();
-      this.zoom = THREE.MathUtils.clamp(this.zoom * Math.exp(e.deltaY * 0.002), 0.6, FURTHEST / this.closest);
+      this.zoom = THREE.MathUtils.clamp(this.zoom * Math.exp(e.deltaY * 0.002), NEAREST, this.furthest());
     };
   }
 
@@ -150,11 +152,18 @@ export class PlanetScene {
     this.strikes.push({ at, radius: radius * this.tileWidth, age: 0 });
   }
 
+  /** How far out the view goes: the wider the glacier, the more it sees, up to the whole globe. */
+  private furthest() {
+    const grown = Math.min((this.game.widths - 1) / (GLOBE_AT - 1), 1);
+    const globe = FURTHEST / this.closest;
+    return Math.min(Math.max(OUT_SMALL ** (1 - grown) * globe ** grown, this.map ? MAP_ZOOM : 0), globe);
+  }
+
   /** Switches between the map and the view behind the glacier. */
   showMap(map: boolean) {
     this.map = map;
     if (map) this.zoomBefore = this.zoom;
-    this.zoom = map ? Math.min(MAP_ZOOM, FURTHEST / this.closest) : this.zoomBefore;
+    this.zoom = map ? Math.min(MAP_ZOOM, this.furthest()) : this.zoomBefore;
     if (!map) this.recenter();
   }
 
@@ -173,6 +182,8 @@ export class PlanetScene {
   }
 
   render(pos: THREE.Vector3, heading: THREE.Vector3, seconds: number) {
+    // A glacier that shrinks sees less again.
+    this.zoom = Math.min(this.zoom, this.furthest());
     this.zoomNow += (this.zoom - this.zoomNow) * (1 - Math.exp(-6 * seconds));
     if (!this.focus) {
       this.focus = pos.clone();
@@ -212,48 +223,34 @@ export class PlanetScene {
     landUniforms.contours.value = this.mapNow;
     const climate = readClimate(this.game);
     const rocks = readMeteorites(this.game);
-    this.boulders.place(new Float32Array(rocks.flatMap(({ pos }) => pos.toArray())), this.surface, (i) => 1.2 + 0.12 * rocks[i].radius);
+    this.boulders.place(new Float32Array(rocks.flatMap(({ pos }) => pos.toArray())), this.surface, (i) => 1.2 + 0.12 * rocks[i].radius, false, (i) => linear(new THREE.Color(rocks[i].color)));
     this.people.update(focus, 2.6 * far, seconds);
     this.stones.place(new Float32Array(this.board.peaks.flatMap((tile) => this.board.centre(tile).toArray())), this.surface);
 
-    this.ground.paint();
-    this.body.update(pos, heading, this.size, widths, this.game.trail(0, focus.x, focus.y, focus.z, RINGS), focus);
-    const count = this.game.dead();
-    this.dead.forEach((body, i) => {
-      const trail = i < count ? this.game.dead_trail(i, focus.x, focus.y, focus.z, RINGS) : [];
-      body.mesh.visible = trail.length >= 8;
-      if (!body.mesh.visible) return;
-      const [tip, next] = [0, 4].map((at) => new THREE.Vector3().fromArray(trail, at));
-      const size = this.game.dead_size(i);
-      body.update(tip, tip.clone().sub(next).normalize(), size, (2 * size) / this.tileWidth, trail as Float32Array, focus);
-    });
+    this.portals.place(new Float32Array([...this.game.portals()].flatMap((tile) => this.board.centre(tile).toArray())), this.surface, () => 4);
 
-    // A body can reach into view from a head that is out of it.
+    this.ground.paint();
+    this.ice.update(focus, 3 * far, performance.now() / 1000, seconds);
+
     const away = ({ pos }: Rival) => pos.distanceTo(focus);
     this.inSight = readRivals(this.game).sort((a, b) => away(a) - away(b)).slice(0, RIVALS_DRAWN);
-    this.rivals.forEach((body, i) => {
-      const rival = this.inSight[i];
-      body.mesh.visible = rival !== undefined && away(rival) < 3 * far + 0.5;
-      if (!body.mesh.visible) return;
-      const trail = this.game.trail(rival.index, focus.x, focus.y, focus.z, RIVAL_RINGS);
-      body.update(rival.pos, rival.heading, rival.size, rival.widths, trail, focus);
-    });
-
     this.camera.near = 0.02 * far;
     this.camera.far = 60;
     const behind = 1 - this.mapNow;
     const ground = this.surface(new Float32Array(focus.toArray()))[0];
     this.lift += (ground - this.lift) * settle;
-    const back = 0.3 * this.scale * (far / this.scale) ** 0.6 * behind;
+    // The closest view lies low over the ice and looks along the ground.
+    const low = (1 - smoothstep(this.zoomNow, NEAREST, 1.2)) * behind;
+    const back = 0.3 * this.scale * (far / this.scale) ** 0.6 * behind * (1 + 0.5 * low);
     // The camera clears every hill between it and the glacier.
     const hills = this.surface(new Float32Array([0.35, 0.7, 1, 1.3].flatMap((share) =>
       focus.clone().addScaledVector(forward, -back * share * (1 - globe)).normalize().toArray())));
     this.rise += (Math.max(0, ...hills.map((hill) => hill - ground)) * behind - this.rise) * settle;
     this.camera.position.copy(focus)
-      .multiplyScalar(1 + this.lift + this.rise + (0.62 - 0.28 * smoothstep(far, 0.5 * this.scale, 3 * this.scale) * behind) * far)
+      .multiplyScalar(1 + this.lift + this.rise + (0.62 - 0.28 * smoothstep(far, 0.5 * this.scale, 3 * this.scale) * behind) * (1 - 0.45 * low) * far)
       .addScaledVector(forward, -back);
     this.camera.up.copy(focus).multiplyScalar(behind).addScaledVector(forward, this.mapNow).normalize();
-    this.camera.lookAt(focus.clone().multiplyScalar(1 + this.lift).addScaledVector(forward, 0.12 * Math.min(far, 1) * behind));
+    this.camera.lookAt(focus.clone().multiplyScalar(1 + this.lift).addScaledVector(forward, (0.12 + 0.7 * low) * Math.min(far, 1) * behind));
     this.sky.light(climate, focus, this.camera.position, far, globe);
     bendUniforms.hazeDensity.value *= behind;
 
@@ -323,7 +320,7 @@ export class PlanetScene {
 
     // Without a path, a ring beats on the best place to click.
     if (planned < 2 && !this.game.is_over) {
-      const goal = pos.clone().addScaledVector(this.body.axis, 5 * tileWidth).normalize();
+      const goal = pos.clone().sub(new THREE.Vector3().fromArray(this.game.shoulder())).setLength(5 * tileWidth).add(pos).normalize();
       const at = place(goal, this.surface(new Float32Array(goal.toArray()))[0]);
       if (at) {
         const beat = (performance.now() / 1200) % 1;
@@ -335,6 +332,20 @@ export class PlanetScene {
         ctx.strokeStyle = text("view", "PATH");
         ctx.stroke();
       }
+    }
+
+    // Over each rock nearby what it gives.
+    for (const { pos: spot, radius, color, sign } of readMeteorites(this.game)) {
+      if (spot.distanceTo(this.at) > 60 * tileWidth) continue;
+      const at = place(spot, this.surface(new Float32Array(spot.toArray()))[0]);
+      if (!at || at.clear < 0.2) continue;
+      const y = at.y - at.scale * tileWidth * (1 + 0.12 * radius) - 16;
+      ctx.font = "bold 24px system-ui, sans-serif";
+      ctx.lineWidth = 5;
+      ctx.strokeStyle = "#1d2433";
+      ctx.strokeText(sign, at.x, y);
+      ctx.fillStyle = color;
+      ctx.fillText(sign, at.x, y);
     }
 
     // Over each rival its width, in a red spike if it is stronger or a green dish if it is weaker.

@@ -1,22 +1,11 @@
 import * as THREE from "three";
 import { bend } from "./bend";
-import { bodyMaterial } from "./materials";
-import { number } from "./params";
+import { number, text } from "./params";
+import type { Game } from "../pkg/sim.js";
 
-const HEAD_RINGS = 10;
-/** The most points of a trail to draw. */
-export const RINGS = number("view", "RINGS");
-const MAX_RINGS = RINGS + HEAD_RINGS + 2;
-/** Where each point sits across the body, whose sides are sheer walls. */
-const ACROSS = [-1, -0.97, -0.95, -0.7, -0.5, -0.25, 0, 0.25, 0.5, 0.7, 0.95, 0.97, 1];
-const WIDE = ACROSS.length;
-const BLOCKS = number("view", "BLOCKS");
-const BLOCK_TALL = number("view", "BLOCK_TALL");
+const UP = new THREE.Vector3(0, 1, 0);
 const WHITE = new THREE.Color("#f4fbff");
 const BLUE = new THREE.Color("#4fb0ea");
-/** An equilateral triangle's height, for each unit of half its side. */
-export const HEAD_LENGTH = Math.sqrt(3);
-
 /** From 0 to 1, always the same for the same number. */
 const chance = (i: number) => Math.abs(Math.sin(i * 12.9898) * 43758.5453) % 1;
 
@@ -38,176 +27,136 @@ function block(): THREE.BufferGeometry {
   return shape;
 }
 
-/** The glacier: one continuous strip along the trail, with a triangle for a head. */
-export class Body {
-  readonly mesh: THREE.Mesh;
-  /** Blocks of ice: columns that make up its walls, and broken ones packed on top. */
-  private blocks: THREE.InstancedMesh;
-  /** Which way the head points: along its middle, from shoulder to tip. */
-  readonly axis = new THREE.Vector3();
-  private geometry = new THREE.BufferGeometry();
-  private position = new THREE.BufferAttribute(new Float32Array(MAX_RINGS * WIDE * 3), 3);
-  private normal = new THREE.BufferAttribute(new Float32Array(MAX_RINGS * WIDE * 3), 3);
-  private along = new THREE.BufferAttribute(new Float32Array(MAX_RINGS * WIDE * 2), 2);
+const THICK = (widths: number) => 0.5 + 0.17 * Math.min(widths, 12);
+const DRAWN = number("view", "ICE_DRAWN");
+const TINTS = ["#ffffff", text("view", "RIVAL"), text("view", "DEAD")].map((color) => new THREE.Color(color));
 
-  /** `surface` gives the drawn height of the ground under each direction. */
-  constructor(private tileWidth: number, private surface: (dirs: Float32Array) => Float32Array, tint = "#ffffff") {
-    this.geometry.setAttribute("position", this.position);
-    this.geometry.setAttribute("normal", this.normal);
-    this.geometry.setAttribute("along", this.along);
-    const index: number[] = [];
-    for (let ring = 1; ring < MAX_RINGS; ring++) {
-      for (let k = 0; k < WIDE - 1; k++) {
-        const [a, b] = [(ring - 1) * WIDE + k, ring * WIDE + k];
-        index.push(a, b, a + 1, a + 1, b, b + 1);
-      }
-    }
-    this.geometry.setIndex(index);
-    this.mesh = new THREE.Mesh(this.geometry, bodyMaterial());
-    const ice = new THREE.MeshStandardMaterial({ color: tint, roughness: 0.55, flatShading: true, vertexColors: true, emissive: "#0a3a66", emissiveIntensity: 0.25 });
-    this.blocks = new THREE.InstancedMesh(block(), bend(ice, { name: "blocks" }), BLOCKS);
-    this.blocks.setColorAt(0, WHITE); // makes room for the colours
-    this.mesh.add(this.blocks);
+/** Numbers for each hexagon in `Game.ice`. */
+const STRIDE = 7;
+
+/** The ice on one hexagon, as it is drawn and as it should be. */
+interface Piece {
+  up: THREE.Vector3;
+  widths: number;
+  kind: number;
+  /** How much of its full height it has: it rises when it freezes, and sinks before it is gone. */
+  grown: number;
+  left: number;
+  /** The height it stands at. */
+  foot: number;
+  ground: number;
+  look: Look;
+}
+
+/** What makes each hexagon's ice its own. The same place always looks the same. */
+interface Look {
+  /** Which way the block and the broken one on top are turned and tipped, and how blue they are. */
+  turns: THREE.Quaternion[];
+  blues: number[];
+  tall: number;
+  /** Width and height of the broken one. */
+  wide: number;
+  high: number;
+}
+
+function lookOf(up: THREE.Vector3): Look {
+  const luck = (k: number) => chance((up.x * 7919 + up.y * 104729 + up.z * 1299709) % 9973 + k);
+  const turn = (tip: number, k: number) => {
+    const lean = new THREE.Vector3(luck(k) - 0.5, luck(k + 1) - 0.5, luck(k + 2) - 0.5).multiplyScalar(tip).add(up).normalize();
+    return new THREE.Quaternion().setFromUnitVectors(UP, lean).multiply(SPIN.setFromAxisAngle(UP, luck(k + 3) * 6.28));
+  };
+  const blue = (k: number) => (luck(k) < 0.15 ? 0.6 : 0.15) * luck(k + 1);
+  return { turns: [turn(0.1, 2), turn(0.5, 11)], blues: [blue(6), blue(15)], tall: 0.8 + 0.3 * luck(1), wide: 0.55 + 0.3 * luck(9), high: 0.25 + 0.35 * luck(10) };
+}
+
+/** All glaciers: a block on each hexagon, which rises when the head comes and then stays as it is until it thaws. */
+export class IceField {
+  readonly mesh: THREE.InstancedMesh;
+  private pieces = new Map<number, Piece>();
+  /** What was read last, and how far from `at` all ice is known. */
+  private drawn = { shifts: -1, at: new THREE.Vector3(), radius: 0, known: 0, time: 0 };
+
+  constructor(private game: Game, private tileWidth: number, private surface: (dirs: Float32Array) => Float32Array) {
+    const ice = new THREE.MeshStandardMaterial({ roughness: 0.55, flatShading: true, vertexColors: true, emissive: "#0a3a66", emissiveIntensity: 0.25 });
+    this.mesh = new THREE.InstancedMesh(block(), bend(ice, { name: "ice" }), 2 * DRAWN);
+    this.mesh.count = 0;
+    this.mesh.setColorAt(0, WHITE); // makes room for the colours
   }
 
-  /**
-   * `size` is half the body's width. `trail` runs back from the head, as x, y, z and how far along,
-   * which stays the same for each point. `view` is the point in view.
-   */
-  update(pos: THREE.Vector3, heading: THREE.Vector3, size: number, widths: number, trail: Float32Array, view: THREE.Vector3) {
-    // The line the body follows, and how far behind the head each point is.
-    const line = [pos.clone()];
-    const reached = [0];
-    const front = trail.length ? trail[3] + pos.distanceTo(new THREE.Vector3().fromArray(trail)) : 0;
-    for (let i = 0; i < trail.length; i += 4) {
-      const behind = front - trail[i + 3];
-      if (behind - reached[reached.length - 1] < this.tileWidth * 0.03) continue; // the newest point can sit right under the head
-      line.push(new THREE.Vector3().fromArray(trail, i));
-      reached.push(behind);
+  /** Reads the ice again only when some has come or gone, or the view has moved on. */
+  update(view: THREE.Vector3, reach: number, now: number, seconds: number) {
+    const radius = Math.min(reach, 0.6);
+    const { drawn, game } = this;
+    const moved = drawn.at.distanceTo(view) > 0.12 * radius || Math.abs(radius / drawn.radius - 1) > 0.1;
+    const read = moved || (drawn.shifts !== game.shifts && now - drawn.time >= 0.1);
+    if (read) this.read(view, radius, now);
+
+    // The ground is carved away in steps, and the ice comes down after it slowly.
+    const [settle, sink] = [4, 0.7].map((rate) => 1 - Math.exp(-rate * seconds));
+    const { instanceMatrix } = this.mesh;
+    let [n, first, last] = [0, Infinity, -1];
+    for (const piece of this.pieces.values()) {
+      const [rise, lift] = [piece.left - piece.grown, piece.ground - piece.foot];
+      const still = Math.abs(rise) < 0.004 && Math.abs(lift) < 0.004 * this.tileWidth;
+      if (!still) {
+        piece.grown += rise * settle;
+        piece.foot += lift * sink;
+      }
+      if (read || !still) {
+        this.place(n, piece);
+        first = Math.min(first, n);
+        last = n;
+      }
+      n++;
     }
-    const length = reached[reached.length - 1];
-    const end = line[line.length - 1];
-    const back = line.length > 1 ? end.clone().sub(line[line.length - 2]).normalize() : heading.clone().negate();
-    let segment = 1;
-    const at = (behind: number): THREE.Vector3 => {
-      if (behind <= 0) return pos.clone().addScaledVector(heading, -behind);
-      const total = reached[reached.length - 1];
-      if (behind >= total) return end.clone().addScaledVector(back, behind - total);
-      while (segment > 1 && reached[segment - 1] > behind) segment--;
-      while (reached[segment] < behind) segment++;
-      const t = (behind - reached[segment - 1]) / (reached[segment] - reached[segment - 1]);
-      return line[segment - 1].clone().lerp(line[segment], t);
-    };
-
-    const head = size * HEAD_LENGTH;
-    const whole = Math.max(length, head + size);
-    const taper = Math.min(whole - head, Math.max(size * 2, Math.min(whole * 0.25, this.tileWidth * 12)));
-    const rings: number[] = Array.from({ length: HEAD_RINGS }, (_, i) => (i / HEAD_RINGS) * head);
-    rings.push(head);
-    for (const behind of reached) if (behind > head && behind < whole) rings.push(behind);
-    rings.push(whole);
-
-    const dirs = new Float32Array(rings.length * WIDE * 3);
-    const sides: THREE.Vector3[] = [];
-    const halves: number[] = [];
-    const p = new THREE.Vector3();
-    // Rounding off corners tighter than the body is wide keeps it from folding over itself.
-    const smooth = (behind: number) => {
-      const reach = Math.min(size, behind);
-      return at(behind - reach).add(at(behind - reach / 2)).add(at(behind)).add(at(behind + reach / 2)).add(at(behind + reach)).normalize();
-    };
-    // The head is always a straight triangle, however the path bends.
-    const shoulder = smooth(head);
-    this.axis.subVectors(pos, shoulder).projectOnPlane(pos).normalize();
-    rings.forEach((behind, ring) => {
-      const inHead = behind < head;
-      const centre = inHead ? pos.clone().lerp(shoulder, behind / head).normalize() : smooth(behind);
-      // Measured over a stretch of the body, so tight turns do not fold a wide one.
-      const side = (inHead ? this.axis.clone() : smooth(behind - size * 0.5).sub(smooth(behind + size * 0.5))).cross(centre).normalize();
-      const left = whole - behind;
-      const half = size * Math.min(behind / head, 1) * (left < taper ? Math.sqrt(left / taper) : 1);
-      sides.push(side);
-      halves.push(half);
-      ACROSS.forEach((x, k) => p.copy(centre).addScaledVector(side, x * half).normalize().toArray(dirs, (ring * WIDE + k) * 3));
-    });
-
-    const ground = this.surface(dirs);
-    // Ice lies level: sharp rock pokes through it rather than lifting it into spikes.
-    rings.forEach((_, ring) => {
-      const here = ground.subarray(ring * WIDE, (ring + 1) * WIDE);
-      const most = here.reduce((sum, height) => sum + height, 0) / WIDE + 0.3 * this.tileWidth;
-      here.forEach((height, k) => (here[k] = Math.min(height, most)));
-    });
-    const thick = this.tileWidth * (0.5 + 0.17 * Math.min(widths, 12));
-    const n = new THREE.Vector3();
-    rings.forEach((behind, ring) => {
-      const tall = thick * Math.min(halves[ring] / size + 0.1, 1);
-      ACROSS.forEach((x, k) => {
-        const i = ring * WIDE + k;
-        // Flat on top and sheer at the sides, a little uneven, and that travels with the ice.
-        const dome = Math.abs(x) === 1 ? 0 : 0.85 + 0.15 * chance(Math.floor(((front - behind) / this.tileWidth) * 1.6) * 31 + Math.floor(k / 2));
-        p.fromArray(dirs, i * 3);
-        n.copy(p).multiplyScalar(halves[ring] + tall * 0.3).addScaledVector(sides[ring], (x * tall) / Math.max(dome, 0.25)).normalize();
-        n.toArray(this.normal.array, i * 3);
-        p.multiplyScalar(1 + ground[i] + tall * dome - 0.02 * this.tileWidth).toArray(this.position.array, i * 3);
-        this.along.setXY(i, (front - behind) / this.tileWidth, (x * halves[ring]) / this.tileWidth);
-      });
-    });
-    this.placeBlocks(rings, dirs, sides, halves, ground, thick, size, front, view);
-    this.geometry.setDrawRange(0, (rings.length - 1) * (WIDE - 1) * 6);
-    for (const attribute of [this.position, this.normal, this.along]) attribute.needsUpdate = true;
+    if (last < 0) return;
+    // One stretch at once: the newest ice comes first, and many small ones are far slower.
+    instanceMatrix.clearUpdateRanges();
+    instanceMatrix.addUpdateRange(first * 32, (last - first + 1) * 32);
+    instanceMatrix.needsUpdate = true;
   }
 
-  /** Each block keeps its place in the ice. Further from view there are fewer, wider ones. */
-  private placeBlocks(rings: number[], dirs: Float32Array, sides: THREE.Vector3[], halves: number[], ground: Float32Array, thick: number, size: number, front: number, view: THREE.Vector3) {
-    this.blocks.count = 0;
-    const gap = this.tileWidth * 0.3 + size * 0.16;
-    const between = gap * 0.8;
-    const matrix = new THREE.Matrix4();
-    const [foot, up, ahead, across] = Array.from({ length: 4 }, () => new THREE.Vector3());
-    const scale = new THREE.Vector3();
-    const tint = new THREE.Color();
-    const middle = (WIDE - 1) / 2;
-    let ring = 0;
-    // Rows are numbered from where the glacier set out, and looked at from the head back.
-    for (let row = Math.floor(front / between); row >= 0; ) {
-      const behind = front - row * between;
-      while (ring < rings.length - 1 && rings[ring + 1] < behind) ring++;
-      if (ring >= rings.length - 2) break;
-      const t = (behind - rings[ring]) / (rings[ring + 1] - rings[ring]);
-      const centre = (ring * WIDE + middle) * 3;
-      up.fromArray(dirs, centre).lerp(foot.fromArray(dirs, centre + WIDE * 3), t);
-      ahead.fromArray(dirs, centre).sub(foot).normalize();
-      const sparse = 2 ** Math.min(Math.floor(Math.log2(Math.max(up.distanceTo(view) / (this.tileWidth * 14), 1))), 5);
-      const here = row;
-      row -= row % sparse || sparse;
-      if (here % sparse) continue;
-      const half = halves[ring] + (halves[ring + 1] - halves[ring]) * t;
-      const slots = Math.max(Math.round((2 * half) / gap / Math.sqrt(sparse)), 1) + 1;
-      if (this.blocks.count + slots > BLOCKS) break;
-      for (let slot = 0; slot < slots; slot++) {
-        const luck = (k: number) => chance((here % 9973) * 57 + slot * 13 + k);
-        // The first and last stand in the walls, and reach down to the ground.
-        const wall = slot === 0 || slot === slots - 1;
-        const x = wall ? (slot ? 0.97 : -0.97) : ((slot + 0.6 * (luck(1) - 0.5)) / (slots - 1)) * 2 - 1;
-        const k = Math.round((x + 1) * middle);
-        const under = ground[ring * WIDE + k] * (1 - t) + ground[(ring + 1) * WIDE + k] * t;
-        const high = thick * Math.min(half / size + 0.1, 1);
-        const wide = gap * (0.95 + 0.5 * luck(5)) * Math.sqrt(sparse);
-        const tall = wall ? high * (0.95 + 0.3 * luck(2)) : Math.min(gap * BLOCK_TALL * (0.5 + luck(2)), thick);
-        foot.copy(up).addScaledVector(sides[ring], x * half).normalize();
-        // Blocks on top have tipped a little, this way and that.
-        const tip = wall ? 0.06 : 0.5;
-        const lean = foot.clone().addScaledVector(ahead, (luck(3) - 0.5) * tip).addScaledVector(sides[ring], (luck(4) - 0.5) * tip).normalize();
-        across.copy(ahead).applyAxisAngle(lean, luck(7) * Math.PI).cross(lean).normalize();
-        const front = new THREE.Vector3().crossVectors(across, lean);
-        matrix.makeBasis(across, lean, front).scale(scale.set(wide, tall, wide * (0.7 + 0.4 * luck(6))));
-        matrix.setPosition(foot.multiplyScalar(1 + under + (wall ? 0 : high * 0.75)));
-        this.blocks.setColorAt(this.blocks.count, tint.copy(WHITE).lerp(BLUE, luck(8) < (wall ? 0.3 : 0.12) ? 0.6 + 0.4 * luck(9) : 0.15 * luck(9)));
-        this.blocks.setMatrixAt(this.blocks.count++, matrix);
-      }
+  private read(view: THREE.Vector3, radius: number, now: number) {
+    const { drawn, game, pieces } = this;
+    const list = game.ice(view.x, view.y, view.z, 1.2 * radius);
+    const away = (i: number) => Math.hypot(list[i] - view.x, list[i + 1] - view.y, list[i + 2] - view.z);
+    let order = Array.from({ length: list.length / STRIDE }, (_, i) => i * STRIDE);
+    let known = 1.2 * radius;
+    if (order.length > DRAWN) {
+      order = order.sort((a, b) => away(a) - away(b)).slice(0, DRAWN);
+      known = away(order[DRAWN - 1]);
     }
-    this.blocks.instanceMatrix.needsUpdate = true;
-    this.blocks.instanceColor!.needsUpdate = true;
+    const heights = this.surface(new Float32Array(order.flatMap((i) => [list[i], list[i + 1], list[i + 2]])));
+    this.pieces = new Map(order.map((i, n) => {
+      const [x, y, z, widths, kind, left, tile] = list.subarray(i, i + STRIDE);
+      const up = new THREE.Vector3(x, y, z);
+      const old = pieces.get(tile);
+      // Ice that only came into view has long been there.
+      const fresh = up.distanceTo(drawn.at) < 0.98 * drawn.known;
+      return [tile, { up, widths, kind, left, ground: heights[n], grown: old?.grown ?? (fresh ? 0 : left), foot: old?.foot ?? heights[n], look: old?.look ?? lookOf(up) }];
+    }));
+    this.drawn = { shifts: game.shifts, at: view.clone(), radius, known, time: now };
+    this.mesh.count = 2 * order.length;
+    let n = 0;
+    for (const piece of this.pieces.values()) this.paint(n++, piece);
+    this.mesh.instanceColor!.needsUpdate = true;
+  }
+
+  private paint(n: number, { kind, look }: Piece) {
+    look.blues.forEach((blue, i) => this.mesh.setColorAt(2 * n + i, TINT.copy(WHITE).lerp(BLUE, blue).multiply(TINTS[kind])));
+  }
+
+  /** A block that fills the hexagon, and a broken one that has tipped over on top. */
+  private place(n: number, { up, widths, grown, foot, ground, look }: Piece) {
+    const unit = this.tileWidth;
+    const tall = unit * THICK(widths) * look.tall * grown;
+    const put = (at: number, foot: number, turn: THREE.Quaternion, wide: number, high: number) =>
+      this.mesh.setMatrixAt(at, MATRIX.compose(AT.copy(up).multiplyScalar(1 + foot), turn, SCALE.set(wide, high, wide)));
+    const root = Math.min(foot, ground) - 0.1 * unit;
+    put(2 * n, root, look.turns[0], 1.2 * unit, foot + tall - root - 0.1 * unit * (1 - grown));
+    put(2 * n + 1, foot + 0.75 * tall, look.turns[1], look.wide * unit * grown, look.high * unit * grown);
   }
 }
+
+// Used again for every block, so that thousands of them leave no garbage.
+const [AT, SCALE, SPIN, MATRIX, TINT] = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Quaternion(), new THREE.Matrix4(), new THREE.Color()];

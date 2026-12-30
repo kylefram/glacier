@@ -1,8 +1,8 @@
 import { Vector3 } from "three";
+import { text } from "./params";
 import type { Game } from "../pkg/sim.js";
 import type { Board } from "./board";
 import { FROST, FROSTED, HIGH, LEVELS, LOW, PATH, readMeteorites, readRivals, signOf } from "./look";
-import { text } from "./params";
 
 /** The view the map is drawn for: the glacier in the middle, travelling up. */
 interface Frame { at: Vector3; ahead: Vector3; right: Vector3 }
@@ -94,7 +94,14 @@ export class PlanetMap {
       ctx.arc(...spot(d), radius * px, 0, 2 * Math.PI);
       ctx.fill();
     };
-    for (const { pos: at } of readMeteorites(this.game)) dot(at, 2.5, text("models", "METEORITE"));
+    for (const { pos: at, color } of readMeteorites(this.game)) {
+      dot(at, 4, "#ffffff");
+      dot(at, 3, color);
+    }
+    for (const tile of this.game.portals()) {
+      dot(this.board.centre(tile), 7, "#ffffff");
+      dot(this.board.centre(tile), 5, text("models", "PORTAL").split(" ")[0]);
+    }
     for (const tile of this.board.path) dot(this.board.centre(tile), 1, `#${PATH.getHexString()}`);
     for (const rival of readRivals(this.game)) {
       dot(rival.pos, 5, "#1d2433");

@@ -52,7 +52,11 @@ pub fn choose(game: &Game, me: usize, careful: bool, rng: &mut Rng) -> usize {
         }
         if other.mass > g.mass * BOLD {
             fear += (g.pos - other.pos) / away * (1.0 - away / (WARY * TILE_WIDTH));
-        } else if g.widths() >= HUNTS_AT && g.mass > other.mass * BOLD && away < prey.0 {
+        } else if game.minute() > PEACE
+            && g.widths() >= HUNTS_AT
+            && g.mass > other.mass * BOLD
+            && away < prey.0
+        {
             prey = (away, Some(other));
         }
     }
@@ -65,6 +69,20 @@ pub fn choose(game: &Game, me: usize, careful: bool, rng: &mut Rng) -> usize {
         if !tiles.is_peak(ahead) {
             return ahead;
         }
+    }
+
+    // Meteorites are worth a race.
+    let rocks = game.planet.meteorites.iter();
+    let rocks = rocks.map(|&(t, _)| (tiles.centres[t as usize].distance(g.pos), t as usize));
+    let nearest = rocks.min_by(|a, b| a.0.total_cmp(&b.0));
+    if let Some((away, rock)) = nearest
+        && away < ROCKS * TILE_WIDTH
+        && game.minute() > PEACE
+        && !retreat
+        && fear == Vec3::ZERO
+        && !tiles.is_peak(rock)
+    {
+        return rock;
     }
 
     // Something that wide needs room to turn.

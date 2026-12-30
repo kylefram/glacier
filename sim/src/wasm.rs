@@ -1,12 +1,12 @@
 //! The whole boundary between Rust and the browser. Vectors cross as flat [x, y, z, ...] lists.
 // shortcut: lists are copied, share memory instead if copying ever shows up in a profile
 
-use crate::Game;
-use crate::glacier::Glacier;
-use crate::params::{glacier::TRAIL_SPACING, view::CLOSE};
+use crate::glacier::{Glacier, Steer};
+use crate::params::glacier::TRAIL_SPACING;
+use crate::planet::Cover;
 use crate::tiles::{TILE_WIDTH, TILES_PER_SIDE, Tiles};
+use crate::{Game, World};
 use glam::{Mat3, Vec3};
-use std::collections::VecDeque;
 use wasm_bindgen::prelude::*;
 
 fn flat(vectors: impl IntoIterator<Item = Vec3>) -> Vec<f32> {
@@ -58,30 +58,6 @@ pub fn grid_steps() -> usize {
     TILES_PER_SIDE
 }
 
-/// See `WebGame::trail`. How far along is counted from where the glacier set out, so that it stays the
-/// same for each point.
-fn body(trail: &VecDeque<Vec3>, laid: u32, view: Vec3, most: usize) -> Vec<f32> {
-    let step = |point: Vec3| {
-        let away = point.distance(view) / (CLOSE * TILE_WIDTH);
-        2 << (away.max(1.0).log2() as usize).min(6)
-    };
-    let along = |i: usize| (laid as usize - i) as f32 * TRAIL_SPACING * TILE_WIDTH;
-    let last = trail.len().saturating_sub(1);
-    let mut coarser = 1;
-    loop {
-        let mut points = Vec::new();
-        for (i, &point) in trail.iter().enumerate() {
-            if i == 0 || i == last || (laid as usize - i).is_multiple_of(step(point) * coarser) {
-                points.extend([point.x, point.y, point.z, along(i)]);
-            }
-        }
-        if points.len() <= 4 * most {
-            return points;
-        }
-        coarser *= 2;
-    }
-}
-
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(js_namespace = console)]
@@ -100,8 +76,12 @@ pub struct WebGame(Game);
 #[wasm_bindgen(js_class = Game)]
 impl WebGame {
     #[wasm_bindgen(constructor)]
-    pub fn new(seed: u32) -> Self {
-        Self(Game::new(seed))
+    pub fn new(seed: u32, world: &[f32], width: f32) -> Result<Self, JsError> {
+        let numbers: [f32; 8] = world.try_into()?;
+        if !numbers.iter().all(|n| n.is_finite()) {
+            return Err(JsError::new("a world has 8 numbers"));
+        }
+        Ok(Self(Game::on(World::from(numbers), seed, width.max(1.0))))
     }
 
     /// Everything about the game, for `restore`.
@@ -119,6 +99,15 @@ impl WebGame {
     /// Leads the course on to a hexagon, or cuts it back to one on it or close beside it.
     pub fn select(&mut self, tile: usize) {
         self.0.select(tile);
+    }
+
+    /// Turns at the next hexagon: 1 for left, -1 for right, and 0 to go straight on.
+    pub fn steer(&mut self, way: i32) {
+        self.0.steer(match way {
+            1 => Steer::Left,
+            -1 => Steer::Right,
+            _ => Steer::Straight,
+        });
     }
 
     pub fn tick(&mut self) {
@@ -145,7 +134,11 @@ impl WebGame {
         let (planet, climate) = (&self.0.planet, &self.0.climate);
         let cover = |&tile: &u32| {
             let tile = tile as usize;
-            let own = planet.cover(climate, tile);
+            let own = if planet.under_ice[tile] {
+                Cover::Glacier
+            } else {
+                planet.cover(climate, tile)
+            };
             // Life waits under the snow of a cold spell, but shows through it.
             let life = self.0.life.cover(tile);
             let frosted = life.is_some() && planet.is_cold(climate, tile);
@@ -172,7 +165,7 @@ impl WebGame {
         let me = self.0.me();
         let near = |g: &&Glacier| !g.has_melted() && g.pos.distance(me.pos) < 60.0 * TILE_WIDTH;
         let around = |g: &Glacier| {
-            let reach = g.size() + 2.0 * TILE_WIDTH;
+            let reach = 2.0 * g.size() + 2.0 * TILE_WIDTH;
             self.0.planet.tiles.within(g.shoulder(), reach)
         };
         let glaciers = self.0.glaciers.iter().filter(near);
@@ -220,7 +213,28 @@ impl WebGame {
         let mut found = Vec::new();
         for town in &self.0.life.people.towns {
             let middle = tiles.centres[town.tile as usize];
-            if middle.distance(around) > radius + town.reach() {
+            if !town.is_mega() && middle.distance(around) > radius + town.reach() + 0.1 {
+                continue;
+            }
+            for &tile in &town.sprawl {
+                let tile = tile as usize;
+                let at = tiles.centres[tile];
+                let stands = self.0.life.stage[tile] > crate::life::FARM;
+                if stands && at.distance(around) < radius {
+                    // Towers rise here and there, but not along the edge.
+                    let life = &self.0.life;
+                    let ring = tiles.neighbours[tile].iter();
+                    let inside = ring.filter(|&&t| life.stage[t] > crate::life::FARM).count() > 5;
+                    let luck = (tile as u32).wrapping_mul(0x9E37_79B9) as f32 / u32::MAX as f32;
+                    let central = if inside {
+                        0.3 + 0.7 * luck * luck
+                    } else {
+                        0.25
+                    };
+                    found.extend([life.stage[tile] as f32, at.x, at.y, at.z, central]);
+                }
+            }
+            if town.is_mega() {
                 continue;
             }
             for tile in tiles.within(middle, town.reach()) {
@@ -259,12 +273,13 @@ impl WebGame {
         found
     }
 
-    /// The rocks that meteors left, as [x, y, z, radius of the crater, ...].
+    /// The rocks that meteors left, as [x, y, z, radius of the crater, 1 for speed or 0 for width, ...].
     pub fn meteorites(&self) -> Vec<f32> {
         let planet = &self.0.planet;
         let rock = |&(tile, radius): &(u32, f32)| {
             let at = planet.tiles.centres[tile as usize];
-            [at.x, at.y, at.z, radius]
+            let speeds = crate::planet::speeds(tile) as u8 as f32;
+            [at.x, at.y, at.z, radius, speeds]
         };
         planet.meteorites.iter().flat_map(rock).collect()
     }
@@ -304,12 +319,9 @@ impl WebGame {
         self.0.me().heading.to_array().to_vec()
     }
 
-    /// Points along the body from the head back, as [x, y, z, how far along, ...], at most `most`.
-    /// They stand close together near the point in view and further apart elsewhere.
-    /// The player is glacier 0.
-    pub fn trail(&self, glacier: usize, x: f32, y: f32, z: f32, most: usize) -> Vec<f32> {
-        let glacier = &self.0.glaciers[glacier];
-        body(&glacier.trail, glacier.laid, Vec3::new(x, y, z), most)
+    /// Where the player's head meets the body, straight behind the tip.
+    pub fn shoulder(&self) -> Vec<f32> {
+        self.0.me().shoulder().to_array().to_vec()
     }
 
     /// The other glaciers as [number, position, heading, widths, half the width as drawn, threat, ...].
@@ -341,20 +353,68 @@ impl WebGame {
         self.0.absorbed
     }
 
-    /// How many tails that were cut off still lie about.
-    pub fn dead(&self) -> usize {
-        self.0.dead.len()
+    /// Goes up whenever ice comes or goes anywhere.
+    #[wasm_bindgen(getter)]
+    pub fn shifts(&self) -> u32 {
+        self.0.planet.shifts
     }
 
-    /// The same as `trail` for one of those.
-    pub fn dead_trail(&self, dead: usize, x: f32, y: f32, z: f32, most: usize) -> Vec<f32> {
-        let dead = &self.0.dead[dead];
-        body(&dead.trail, dead.laid, Vec3::new(x, y, z), most)
+    /// The ice of all glaciers within `radius` of a direction, by hexagon as [x, y, z, how wide the
+    /// glacier was, 0 for the player's, 1 for a rival's or 2 for dead ice, how much is left at the far
+    /// end from 0 to 1, the number of the hexagon, ...].
+    pub fn ice(&self, x: f32, y: f32, z: f32, radius: f32) -> Vec<f32> {
+        let (game, view) = (&self.0, Vec3::new(x, y, z));
+        let living = game.glaciers.iter().enumerate();
+        let living = living.map(|(i, g)| (&g.ice, g.trail.len(), g.laid, i.min(1)));
+        let dead = game.dead.iter().map(|d| (&d.ice, 0, 0, 2));
+        let mut found = Vec::new();
+        for (ice, points, laid, kind) in living.chain(dead) {
+            for ice in ice {
+                let at = game.planet.tiles.centres[ice.tile as usize];
+                if at.distance(view) > radius || game.planet.ice[ice.tile as usize] != ice.id {
+                    continue;
+                }
+                // The last few hexagons sink before they go.
+                let behind = (ice.at + points as u32).saturating_sub(laid) as f32;
+                let left = if kind == 2 {
+                    1.0
+                } else {
+                    (behind * TRAIL_SPACING / 6.0).clamp(0.0, 1.0)
+                };
+                let (tile, wide) = (ice.tile as f32, ice.wide as f32);
+                found.extend([at.x, at.y, at.z, wide, kind as f32, left, tile]);
+            }
+        }
+        found
     }
 
-    /// Half its width.
-    pub fn dead_size(&self, dead: usize) -> f32 {
-        self.0.dead[dead].size
+    /// The pentagons where a portal is open.
+    pub fn portals(&self) -> Vec<u32> {
+        self.0.planet.portals.clone()
+    }
+
+    /// Whether the player is close enough to an open portal to go through.
+    #[wasm_bindgen(getter)]
+    pub fn at_portal(&self) -> bool {
+        self.0.is_at_portal()
+    }
+
+    /// The player opened one in the last tick, by eating a whole mega-city.
+    #[wasm_bindgen(getter)]
+    pub fn opened(&self) -> bool {
+        self.0.opened
+    }
+
+    /// The meteorite that the player took in the last tick: 0 for none, 1 for width and 2 for speed.
+    #[wasm_bindgen(getter)]
+    pub fn rock(&self) -> u8 {
+        self.0.rock.map_or(0, |speeds| 1 + speeds as u8)
+    }
+
+    /// Planet minutes left of the speed from a meteorite.
+    #[wasm_bindgen(getter)]
+    pub fn fast(&self) -> f32 {
+        self.0.me().fast
     }
 
     /// Mass lost with a tail cut off in the last tick, or 0.
@@ -388,6 +448,6 @@ impl WebGame {
 
     #[wasm_bindgen(getter)]
     pub fn real_seconds_per_tick(&self) -> f32 {
-        crate::REAL_SECONDS_PER_TICK / crate::params::game::PACE
+        crate::REAL_SECONDS_PER_TICK / (crate::params::game::PACE * self.0.world.pace)
     }
 }

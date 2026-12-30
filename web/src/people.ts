@@ -2,12 +2,12 @@
 import * as THREE from "three";
 import type { Game } from "../pkg/sim.js";
 import { linear } from "./look";
-import { Standing } from "./models";
+import { MOST, Standing } from "./models";
 import { number, text } from "./params";
 
 const [CARS_AFTER, CAR_SPACE, CAR_SPEED] = ["CARS_AFTER", "CAR_SPACE", "CAR_SPEED"].map((name) => number("view", name));
 /** Buildings by stage, of which the first is number 4. See Life in life.rs. */
-const KINDS = ["town", "city", "metropolis", "future"] as const;
+const KINDS = ["town", "city", "metropolis", "future", "mega"] as const;
 const TINTS = text("models", "CAR").split(" ").map((color) => linear(new THREE.Color(color)));
 /** Seconds between looks at the planet: buildings and roads change slowly. */
 const LOOK_EVERY = 0.4;
@@ -25,7 +25,7 @@ export class People {
   private time = 0;
 
   constructor(private game: Game, private tileWidth: number, private surface: (dirs: Float32Array) => Float32Array) {
-    this.buildings = KINDS.map((kind) => new Standing(kind, tileWidth));
+    this.buildings = KINDS.map((kind) => new Standing(kind, tileWidth, kind === "mega" ? 5 * MOST : MOST));
     [this.herds, this.roads, this.cars] = (["animals", "road", "car"] as const).map((kind) => new Standing(kind, tileWidth));
   }
 

@@ -235,46 +235,6 @@ export function landMaterial(): THREE.Material {
   });
 }
 
-/** The glacier itself: cracked ice. */
-export function bodyMaterial(): THREE.Material {
-  return bend(new THREE.MeshStandardMaterial({ roughness: 0.25, flatShading: true }), {
-    name: "body",
-    uniforms: landUniforms,
-    vertex: {
-      common: "#include <common>\nattribute vec2 along;\nvarying vec2 vAlong;",
-      begin_vertex: "#include <begin_vertex>\nvAlong = along;",
-    },
-    fragment: {
-      common: "#include <common>\nuniform float tileWidth;\nuniform vec3 skyColor;\nvarying vec2 vAlong;\nfloat relief, deep;",
-      normal_pars_fragment: `#include <normal_pars_fragment>\n${NOISE}${ROUGH}`,
-      color_fragment: /* glsl */ `
-        // vAlong is hexagons behind the tip and across, so the pattern travels with the body.
-        // Crevasses run across the flow, curved by the faster middle.
-        float bow = vAlong.x + vAlong.y * vAlong.y * 0.25;
-        float cracks = abs(noise(vec3(bow * 3.2, vAlong.y * 0.9, 3.0)) - 0.5) * 2.0;
-        float crack = 1.0 - smoothstep(0.0, 0.12, cracks);
-        float grain = layered(vec3(vAlong * 9.0, 0.0));
-        // Old, dense, blue ice, split into blocks.
-        float block = abs(noise(vec3(bow * 1.5, vAlong.y * 2.2, 8.0)) - 0.5) * 2.0;
-        crack = max(crack, 1.0 - smoothstep(0.0, 0.16, block));
-        float old = noise(vec3(bow * 0.7, vAlong.y * 1.4, 21.0));
-        vec3 iceColor = mix(${linear("#3f9fdc")}, ${linear("#d9f1fc")}, clamp(old * 0.7 + grain * 0.6 - 0.2, 0.0, 1.0));
-        iceColor = mix(iceColor, ${linear("#04345f")}, crack * 0.85);
-        deep = crack + 0.25 * (1.0 - old);
-        diffuseColor.rgb = iceColor;
-        relief = (grain * 0.007 - crack * 0.004) * tileWidth;`,
-      roughnessmap_fragment: "#include <roughnessmap_fragment>\nroughnessFactor = 0.45;",
-      normal_fragment_maps: "normal = rough(normal, relief);",
-      emissivemap_fragment: `#include <emissivemap_fragment>
-        totalEmissiveRadiance += vec3(0.0, 0.16, 0.34) * deep;`,
-      opaque_fragment: /* glsl */ `
-        float mirror = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 3.0);
-        outgoingLight = mix(outgoingLight, skyColor, mirror * 0.25);
-        #include <opaque_fragment>`,
-    },
-  });
-}
-
 export const skyUniforms = {
   up: { value: new THREE.Vector3(0, 1, 0) },
   sunAt: { value: new THREE.Vector3(1, 0, 0) },

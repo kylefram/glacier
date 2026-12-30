@@ -1,4 +1,4 @@
-/** [tick it was given at, hexagon picked] */
+/** [tick it was given at, hexagon picked, or -1, -2 or -3 for a turn left, straight on or right] */
 export type Command = [number, number];
 
 export interface Save {
@@ -6,15 +6,17 @@ export interface Save {
   /** When the last tick happened, in milliseconds since 1970. */
   seenAt: number;
   commands: Command[];
+  /** How wide the glacier was when it came through a portal. */
+  width?: number;
 }
 
 // Raise the number whenever a change to the rules would replay old commands differently.
-const LAST = "glacier2-9:last";
-const key = (seed: number) => `glacier2-9:${seed}`;
+const LAST = "glacier2-17:last";
+const key = (world: string, seed: number) => `glacier2-17:${world}:${seed}`;
 
-export function load(seed: number): Save | undefined {
+export function load(world: string, seed: number): Save | undefined {
   try {
-    const save = JSON.parse(localStorage.getItem(key(seed)) ?? "null");
+    const save = JSON.parse(localStorage.getItem(key(world, seed)) ?? "null");
     return save && Number.isFinite(save.ticks) && Number.isFinite(save.seenAt) && Array.isArray(save.commands)
       ? save
       : undefined;
@@ -23,11 +25,11 @@ export function load(seed: number): Save | undefined {
   }
 }
 
-/** The seed of the planet played most recently. */
-load.last = (): number | undefined => {
+/** The world and the seed of the planet played most recently. */
+load.last = (): [string, number] | undefined => {
   try {
-    const seed = localStorage.getItem(LAST);
-    return seed === null ? undefined : Number(seed);
+    const [world, seed] = (localStorage.getItem(LAST) ?? "").split(":");
+    return seed ? [world, Number(seed)] : undefined;
   } catch {
     return undefined;
   }
@@ -42,7 +44,7 @@ export interface Snapshot {
   game: Uint8Array;
 }
 
-/** Snapshots are too large for localStorage. Only the latest is kept, whichever planet it is of. */
+/** Snapshots are too large for localStorage. Only the latest of each world is kept. */
 function shelf<T>(mode: IDBTransactionMode, use: (store: IDBObjectStore) => IDBRequest<T>): Promise<T | undefined> {
   return new Promise((resolve) => {
     const failed = (error: unknown) => {
@@ -51,8 +53,12 @@ function shelf<T>(mode: IDBTransactionMode, use: (store: IDBObjectStore) => IDBR
       resolve(undefined);
     };
     try {
-      const open = indexedDB.open("glacier", 1);
-      open.onupgradeneeded = () => open.result.createObjectStore("snapshots");
+      const open = indexedDB.open("glacier", 2);
+      open.onupgradeneeded = () => {
+        // Those of the first version were for one world only, and of older rules.
+        if (open.result.objectStoreNames.contains("snapshots")) open.result.deleteObjectStore("snapshots");
+        open.result.createObjectStore("snapshots");
+      };
       open.onerror = () => failed(open.error);
       open.onsuccess = () => {
         const work = open.result.transaction("snapshots", mode);
@@ -65,23 +71,23 @@ function shelf<T>(mode: IDBTransactionMode, use: (store: IDBObjectStore) => IDBR
     }
   });
 }
-export const keep = (snapshot: Snapshot) => shelf("readwrite", (store) => store.put(snapshot, "latest"));
-export const kept = () => shelf<Snapshot | undefined>("readonly", (store) => store.get("latest"));
+export const keep = (world: string, snapshot: Snapshot) => shelf("readwrite", (store) => store.put(snapshot, world));
+export const kept = (world: string) => shelf<Snapshot | undefined>("readonly", (store) => store.get(world));
 
 let warned = false;
-export function store(seed: number, save: Save) {
+export function store(world: string, seed: number, save: Save) {
   try {
-    localStorage.setItem(key(seed), JSON.stringify(save));
-    localStorage.setItem(LAST, String(seed));
+    localStorage.setItem(key(world, seed), JSON.stringify(save));
+    localStorage.setItem(LAST, `${world}:${seed}`);
   } catch (error) {
     if (!warned) console.error("Progress cannot be saved in this browser", error);
     warned = true;
   }
 }
 
-export function remove(seed: number) {
+export function remove(world: string, seed: number) {
   try {
-    localStorage.removeItem(key(seed));
+    localStorage.removeItem(key(world, seed));
     localStorage.removeItem(LAST);
   } catch {
     // Nothing was saved in the first place.

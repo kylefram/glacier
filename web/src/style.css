@@ -20,6 +20,7 @@ button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 #glacier.melting i { background: linear-gradient(#ffb199, #ff3b1f); }
 @keyframes melting { to { background: #a3200e; } }
 #glacier b { position: relative; font-size: 28px; text-shadow: 0 1px 5px #05202d, 0 0 2px #05202d; }
+#boost { position: fixed; left: 100px; bottom: 38px; width: 46px; height: 46px; display: grid; place-items: center; border-radius: 50%; font-size: 22px; background: radial-gradient(#1d2433 58%, #0000 60%), conic-gradient(#ffb21a var(--left), #05080f80 0); }
 #planet { position: fixed; right: 20px; top: 20px; width: 60px; display: grid; justify-items: center; gap: 10px; }
 #sun { width: var(--sun); height: var(--sun); border-radius: 50%; background: var(--sunlight); box-shadow: 0 0 16px var(--sunlight); }
 #thermometer { position: relative; width: 34px; height: 150px; }
@@ -30,12 +31,26 @@ button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 #thermometer span { position: absolute; right: 100%; margin-right: -4px; translate: 0 50%; font-size: 14px; }
 #options { position: fixed; right: 16px; bottom: 16px; display: flex; gap: 8px; }
 #close-map { position: fixed; top: 16px; left: 16px; }
-#loading { position: fixed; top: 0; left: 0; width: 100%; height: 4px; accent-color: #86d3f2; }
-body.map :is(#map-button, #glacier) { display: none; }
+#loading { z-index: 3; position: fixed; top: 0; left: 0; width: 100%; height: 4px; accent-color: #86d3f2; }
+body.map :is(#map-button, #glacier, #boost) { display: none; }
 body:not(.map) #close-map { display: none; }
 [hidden] { display: none !important; }
 dialog { border: 0; padding: 24px; background: none; color: inherit; text-align: center; overflow: visible; }
 dialog::backdrop { background: #0009; }
 #fate { margin: 0 0 24px; font-size: 96px; line-height: 1; color: #ff9c8a; }
+#menu { display: none; position: fixed; inset: 0; z-index: 2; overflow: auto; padding: 24px; background: radial-gradient(circle at 20% 10%, #16233f, #05080f 70%); }
+body.menu #menu { display: grid; align-content: safe center; gap: 28px; }
+.galaxy { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 20px; padding: 12px; border-radius: 160px; background: radial-gradient(ellipse at 10% 50%, color-mix(in srgb, var(--color) 28%, transparent), transparent 70%); }
+.sun { width: 110px; height: 110px; margin-right: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 30px; font-weight: 700; color: #1d2433; background: radial-gradient(circle, #fff, var(--color) 60%); box-shadow: 0 0 50px var(--color); }
+.planet { position: relative; width: 150px; padding: 10px 14px; border-radius: 20px; background: none; transition: scale 0.2s, background 0.2s; }
+.planet:hover, .planet:focus-visible { scale: 1.08; background: #ffffff14; }
+.planet:disabled { opacity: 0.35; pointer-events: none; }
+#stay { display: none; position: fixed; top: 16px; right: 16px; z-index: 2; }
+body.menu #stay { display: block; }
+.planet canvas { display: block; width: 92px; height: 92px; margin: 0 auto 8px; }
+.trait { display: flex; align-items: center; gap: 6px; font-size: 12px; line-height: 1.35; }
+.trait i { flex: 1; height: 5px; border-radius: 3px; background: linear-gradient(90deg, var(--color) var(--much), #ffffff20 0); }
+.planet b { position: absolute; top: 4px; right: 18px; width: 38px; height: 43px; display: grid; place-items: center; font-size: 17px; color: #05202d; background: linear-gradient(#bfe6f8, #5cb0dc); clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%); }
+#leave { width: 72px; height: 72px; font-size: 36px; margin-right: 16px; }
 #again { width: 72px; height: 72px; font-size: 36px; background: #2f7fa3; }
 @media (max-width: 760px) { #map-button { width: 110px; height: 110px; } }

@@ -6,6 +6,7 @@ import { PlanetMap } from "./map";
 import { number, text } from "./params";
 import { keep, kept, load, remove, type Save, store } from "./save";
 import { PlanetScene } from "./scene";
+import { numbers, showWorlds, type World, WORLDS } from "./worlds";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const setText = (id: string, text: string) => {
@@ -42,6 +43,8 @@ function read(game: Game) {
 
 let game: Game;
 let save: Save;
+/** Which planet this is. */
+let [world, seed]: [World, number] = [WORLDS[0], 0];
 let scene: PlanetScene | undefined;
 let map: PlanetMap;
 let board: Board;
@@ -53,6 +56,8 @@ let weighed = { mass: 0, at: 0 };
 
 /** Real seconds since the last tick. */
 let unspent = 0;
+/** The most that was left of the speed from a meteorite. */
+let boost = 0;
 /** Mass eaten since the last number that rose. */
 let gained = 0;
 
@@ -63,17 +68,17 @@ let loading = true;
 /** Milliseconds of work before the page may draw again. */
 const SLICE = 40;
 
-/** Starts this seed's planet, or picks it up where it would be by now. */
-async function start(seed: number) {
+/** Starts a planet, or picks it up where it would be by now. */
+async function start(nextWorld: World, nextSeed: number, width = 1) {
   const mine = ++starts;
   loading = true;
-  const saved: Save = load(seed) ?? { ticks: 0, seenAt: Date.now(), commands: [] };
+  const saved: Save = load(nextWorld.name, nextSeed) ?? { ticks: 0, seenAt: Date.now(), commands: [], width };
   // The same commands at the same ticks rebuild the same game. A snapshot saves most of that work.
-  const snapshot = await kept();
+  const snapshot = await kept(nextWorld.name);
   if (mine !== starts) return;
-  const usable = snapshot?.seed === seed && snapshot.ticks <= saved.ticks && snapshot.given <= saved.commands.length;
+  const usable = snapshot?.seed === nextSeed && snapshot.ticks <= saved.ticks && snapshot.given <= saved.commands.length;
   const restored = usable ? Game.restore(snapshot.game) : undefined;
-  const fresh = restored ?? new Game(seed);
+  const fresh = restored ?? new Game(nextSeed, numbers(nextWorld), saved.width ?? 1);
   let next = restored ? snapshot!.given : 0;
   let tick = restored ? snapshot!.ticks : 0;
   const from = tick;
@@ -95,7 +100,7 @@ async function start(seed: number) {
     tick++;
   };
   while (true) {
-    while (saved.commands[next]?.[0] === tick) fresh.select(saved.commands[next++][1]);
+    while (saved.commands[next]?.[0] === tick) apply(fresh, saved.commands[next++][1]);
     if (tick >= saved.ticks || fresh.is_over) break;
     step();
     if (!(await breathe())) return;
@@ -112,11 +117,13 @@ async function start(seed: number) {
   saved.ticks = tick;
 
   const old = game;
-  [game, save, unspent] = [fresh, saved, left];
+  [game, save, unspent, world, seed] = [fresh, saved, left, nextWorld, nextSeed];
+  closeMenu();
   $("loading").hidden = true;
   show();
   old?.free();
   // The address always names this planet, so a reload or shared link gives the same one.
+  query.set("world", world.name);
   query.set("seed", String(seed));
   history.replaceState(null, "", `?${query}`);
   loading = false;
@@ -131,7 +138,7 @@ async function start(seed: number) {
 function show() {
   scene?.dispose();
   board = new Board(game);
-  scene = new PlanetScene(renderer, $<HTMLCanvasElement>("marks"), game, board, select);
+  scene = new PlanetScene(renderer, $<HTMLCanvasElement>("marks"), game, board, select, world.galaxy.color);
   scene.showMap(document.body.classList.contains("map"));
   map = new PlanetMap($<HTMLCanvasElement>("map"), game, board);
   previous = current = read(game);
@@ -141,7 +148,7 @@ function show() {
 /** Keeps the whole game as it is now, so that opening it again is quick. */
 function photograph() {
   if (loading || game.is_over) return;
-  keep({ seed: Number(query.get("seed")), ticks: save.ticks, given: save.commands.length, game: game.snapshot() });
+  keep(world.name, { seed, ticks: save.ticks, given: save.commands.length, game: game.snapshot() });
 }
 setInterval(photograph, number("view", "SNAPSHOT_EVERY") * 1000);
 document.addEventListener("visibilitychange", () => document.hidden && photograph());
@@ -149,18 +156,26 @@ document.addEventListener("visibilitychange", () => document.hidden && photograp
 function remember() {
   if (loading) return;
   save.seenAt = Date.now() - (unspent / warp()) * 1000;
-  store(Number(query.get("seed")), save);
+  store(world.name, seed, save);
 }
 addEventListener("pagehide", remember);
+
+/** See `Command`. */
+const apply = (game: Game, order: number) => (order < 0 ? game.steer(order + 2) : game.select(order));
+
+/** Everything the player does goes through here, so that it is saved. */
+function command(order: number) {
+  apply(game, order);
+  save.commands.push([save.ticks, order]);
+  remember();
+  refreshPlan();
+}
 
 /** Leads the path on to a hexagon the most direct way, or cuts it back if that is on or beside it. */
 function select(tile: number) {
   if (loading || end.open) return;
   const before = board.path.at(-1);
-  game.select(tile);
-  save.commands.push([save.ticks, tile]);
-  remember();
-  refreshPlan();
+  command(tile);
   if (tile !== before && board.path.at(-1) === before) scene?.float(board.centre(tile), "✕", HARM);
 }
 
@@ -171,9 +186,14 @@ function resizeMap() {
   scene?.showMap(large);
 }
 $("map-button").onclick = $("close-map").onclick = resizeMap;
+const STEERS: Record<string, number> = { ArrowLeft: -1, ArrowUp: -2, ArrowRight: -3 };
 addEventListener("keydown", (e) => {
-  if (end.open || e.metaKey || e.ctrlKey || e.repeat) return;
+  if (loading || end.open || document.body.classList.contains("menu") || e.metaKey || e.ctrlKey || e.repeat) return;
   if (e.key === "m" || (e.key === "Escape" && document.body.classList.contains("map"))) resizeMap();
+  if (e.key in STEERS) {
+    e.preventDefault();
+    command(STEERS[e.key]);
+  }
 });
 
 function refreshPlan() {
@@ -210,13 +230,17 @@ function showStatus() {
   forecast.setProperty("--next", heatColor(next));
   forecast.setProperty("--wait", `${Math.min(wait / LONGEST, 1) * 360}deg`);
   style.setProperty("--sun", `${20 + 40 * swelling}px`);
-  style.setProperty("--sunlight", `hsl(${Math.round(48 - 40 * swelling)} 100% 60%)`);
+  style.setProperty("--sunlight", `color-mix(in srgb, #ff4a20 ${Math.round(100 * swelling)}%, ${world.galaxy.color})`);
   const now = performance.now();
   if (now - weighed.at > 1500) {
     // Losing a hundredth of itself in this time is a danger; less is just weather.
     $("glacier").classList.toggle("melting", game.mass < weighed.mass * 0.99);
     weighed = { mass: game.mass, at: now };
   }
+  // The speed from a meteorite, on a clock that empties.
+  boost = game.fast ? Math.max(boost, game.fast) : 0;
+  $("boost").hidden = !game.fast;
+  $("boost").style.setProperty("--left", `${(game.fast / (boost || 1)) * 360}deg`);
   setText("widths", String(game.widths));
   $("glacier").ariaValueNow = String(game.widths);
   $("glacier").style.setProperty("--grown", `${game.growth * 100}%`);
@@ -233,15 +257,45 @@ function checkEnd() {
 end.addEventListener("cancel", (e) => e.preventDefault()); // the only way on is a new planet
 $("again").onclick = () => {
   end.close();
-  remove(Number(query.get("seed")));
-  start(randomSeed());
+  remove(world.name, seed);
+  start(world, randomSeed());
 };
+
+/** The share of its width that a glacier takes along to another planet. */
+const keeps = (to: World) => number("game", to.galaxy === world.galaxy ? "KEEPS_NEAR" : "KEEPS_FAR");
+
+/** Shows the planets to choose from. Through a portal the glacier goes along, and until then time goes on here. */
+function openMenu(portal: boolean) {
+  end.close();
+  if (document.body.classList.contains("map")) resizeMap();
+  document.body.classList.add("menu");
+  const widthOn = (to: World) => Math.max(1, Math.floor(game.widths * keeps(to)));
+  showWorlds($("menu"), portal ? world : undefined, portal ? widthOn : undefined, (to) => {
+    const width = portal && !game.is_over ? widthOn(to) : 1;
+    if (game) remove(world.name, seed);
+    start(to, randomSeed(), width);
+  });
+  $("stay").hidden = !portal;
+}
+const closeMenu = () => document.body.classList.remove("menu");
+$("stay").onclick = closeMenu;
+$("leave").onclick = () => openMenu(false);
+/** The portal it stands at has been noticed. */
+let noticed = false;
 
 const asked = query.get("seed");
 let last = Date.now();
 let mapDrawn = 0;
 let remembered = 0;
-await start(asked && /^\d+$/.test(asked) ? Number(asked) >>> 0 : (load.last() ?? randomSeed()));
+const askedWorld = WORLDS.find(({ name }) => name === query.get("world"));
+if (asked && /^\d+$/.test(asked)) await start(askedWorld ?? WORLDS[0], Number(asked) >>> 0);
+else {
+  const [name, lastSeed] = load.last() ?? [];
+  const lastWorld = WORLDS.find((world) => world.name === name);
+  // The very first planet is chosen freely.
+  if (lastWorld) await start(lastWorld, lastSeed!);
+  else openMenu(false);
+}
 
 function frame(now: number) {
   requestAnimationFrame(frame);
@@ -266,6 +320,8 @@ function frame(now: number) {
     for (let i = 0; i < met.length; i += 4) scene!.float(new Vector3().fromArray(met, i), met[i + 3] ? "💥" : "✂️", GAIN);
     gained += Math.max(game.mass - mass, 0);
     cut += game.cut;
+    if (game.opened) scene!.float(current.pos, "🌀", GAIN);
+    if (game.rock) scene!.float(current.pos, game.rock === 2 ? "⚡" : "⬢", GAIN);
     if (game.widths < widths) melted = true;
     if (game.widths > widths) grew = true;
   }
@@ -285,6 +341,8 @@ function frame(now: number) {
       stir(!melted);
     }
     board.tick();
+    if (game.at_portal && !noticed) openMenu(true);
+    noticed = game.at_portal;
     if (game.tile !== plannedFrom) refreshPlan();
   }
 

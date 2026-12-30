@@ -33,9 +33,13 @@ cd ../sim && cargo test
 `cargo run --release --example play` in `sim` plays whole games on 8 planets with a careless and a careful
 player, and reports how they went. Use it to judge changes to `params.csv`.
 
-`?seed=5` in the address picks a planet. The same seed always gives the same one.
+The menu shows the worlds listed in `params.csv`: galaxies, whose planets share a sun, and for each planet how fast it
+runs, how many rivals it has, how warm it is, and how many volcanoes and meteors. The number in a sun is how many minutes
+it lasts at normal speed. You choose from it on your first visit, after a glacier is gone, and at a portal.
+
+`?world=EMBER&seed=5` in the address picks a planet. The same two always give the same one.
 Under `npm run dev`, the ⏩ button runs everything 3 times faster. `PACE` in `params.csv` sets the
-normal speed: planets run 5 times faster than real time, so one lasts about 13 minutes.
+normal speed: planets run 5 times faster than real time, so one under a normal sun lasts about 40 minutes.
 
 Progress is saved in the browser as the list of commands given, which are replayed on return.
 
@@ -47,14 +51,18 @@ Progress is saved in the browser as the list of commands given, which are replay
 - `params.csv`: every number and colour that shapes the game, with what it means. This is the place to
   tune it. Run `npm run wasm` afterwards. `sim/build.rs` turns it into typed Rust constants, and stops
   with the line number if a value makes no sense. The display reads the same file.
+- `docs/SKINS.md`: how to change the look: where every colour and shape lives, what to keep, and how to check it.
 
 ## Design decisions
 
-- Control is one thing: click a hexagon and the path leads there the most direct way, whatever lies between (`Glacier::route`).
+- Click a hexagon and the path leads there the most direct way, whatever lies between (`Glacier::route`).
   Clicking on the path, or close beside it, cuts it back to there. Drag to look around, and click the head to
   return to it. There is no limit on turning.
+  The arrow keys steer too: ← and → turn at the next hexagon, ↑ goes straight on, and each takes over from a clicked path
+  (`Game::steer`).
   The glacier glides through the middles of the edges it crosses, so a diagonal route is a straight line and not a
   zigzag, and the camera faces a point further along the path.
+- The wider the glacier the further out the view goes, up to the whole globe at `GLOBE_AT`.
 - No words on screen. The hexagon at the bottom left shows the width, fills toward the next, and turns red
   while melting. The small clock beside the thermometer shows where the heat is going and empties until it gets there.
 - The heat eases between turning points 2 to 4 planet minutes apart, about a third of them mild (`climate.rs`).
@@ -66,7 +74,7 @@ Progress is saved in the browser as the list of commands given, which are replay
 - Magma is what changes the land. Now and then the deepest ground cracks along a line of up to 180
   hexagons. Magma wells up along it for some minutes, runs downhill as water does, and sets where that is no
   longer steep enough to carry it (`Planet::run_down`). So a whole jagged range rises at once, with spurs, and
-  water must find new ways around it. It keeps away from glaciers.
+  water must find new ways around it. It does not well up near glaciers, but runs into them.
 - All water comes from snow that glaciers have taken, or that melted in a hollow, and none is ever lost. It goes round from glacier to
   river, sea and air, and falls near the poles as deep snow in the next cold spell. Crossing a frozen sea or
   deep snow takes its water back.
@@ -75,9 +83,12 @@ Progress is saved in the browser as the list of commands given, which are replay
 - Life is one stage for each hexagon (`life.rs`). It begins near water. In good weather (`GREEN`) grass and
   forest then spread over dry land too, all over the planet, while farms and cities need water near. Cold only holds
   it up. Floods, magma and heat without water kill it.
-- Rivers wear down their beds, and their banks crumble (`Planet::wear`). Glaciers cut round valleys, deeper
+- Rivers wear down their beds, and their banks crumble (`Planet::wear`). Glaciers cut valleys, deeper
   the wider they are (`Planet::grind`), which show once the ice is gone. Water finds new ways through them.
-- Meteors are rare. Each digs a crater with a rim and leaves a rock worth eating, more so the larger the crater
+- Where anything has grown there is soil. It wears down gently up to `SOFT_REACH` hexagons from ice, rivers and seas
+  (`Planet::wash`), less the farther off. Rock only wears under a glacier and right beside it, with sheer walls.
+- A glacier climbs no steeper than `CLIMBS`. It cuts its way into cliffs and ridges, and leaves a gorge with sheer walls.
+- Meteors pelt a new planet and become rare as it calms down (`METEORS_EARLY`, `METEORS_CALM`). Each digs a crater with a rim and leaves a rock worth eating, more so the larger the crater
   (`Planet::strike`). None strikes a glacier.
 - Snow gathers in ground that was lowered: craters, ravines and glacial valleys. When it melts it becomes water
   there (`Planet::thaw_divots`), so craters turn into lakes and ravines into streams.
@@ -86,12 +97,27 @@ Progress is saved in the browser as the list of commands given, which are replay
   head goes fastest, and glaciers are long only in cold spells.
 - A glacier that runs into its own body cuts off everything behind that point (`Glacier::cut`), and loses
   part of its mass. The dead tail lies there and thaws into water. Only rivals' paths go around it.
-- The body swells with every meal, though the rules count whole hexagons of width.
+- The body is ice on hexagons (`Ice` in `planet.rs`). A hexagon freezes when the head covers it, as thick as the glacier is
+  wide just then, and stays the same until it thaws or is cut off. The head is only the triangle of
+  hexagons that freeze next (`Glacier::swept`): nothing on the glacier glides, but each block rises once (`IceField`). Heads and magma cut a body at
+  the very hexagon they run into.
+- The wider a glacier the less it gains from food (`FILLING`), so none can swallow a planet.
 - Rivals follow the same rules as the player (`Game::glaciers`, of which the player is the first) and only differ in
   that `rival.rs` picks where they go. They flee heavier glaciers, and hunt lighter ones once they are `HUNTS_AT` wide.
 - A head that runs into any body cuts off its tail (`Game::meet`), and the cutter gains part of the mass. Head to head,
-  one that is `OVERPOWERS` times heavier absorbs the other, and a closer match costs the lighter one its tail.
+  one that is `OVERPOWERS` times heavier absorbs the other and adds its whole width to its own, and a closer match costs the lighter one its tail.
+- Magma that runs into a body cuts off the tail there too (`Game::sever`). The head only burns.
 - Over each rival is its width: in a red spike if it is heavier than you, and in a green one pointing down if lighter.
+- Magma does not destroy cities: where it reaches one it sets into another hexagon of it (`Life::harden`), and brings
+  people. A city of the future becomes a mega-city, which pours magma around itself and so spreads without a fixed shape
+  (`Life::sprawl`), closes bites and survives without its middle. Its hexagons feed a glacier little. Whoever eats the last
+  one, once there were `PORTAL_FROM` of them, opens a portal on the nearest pentagon (`Planet::open_portal`). A glacier
+  that comes up to an open portal can go through to another planet. It keeps `KEEPS_NEAR` of its width within the galaxy and
+  `KEEPS_FAR` beyond it, and leaves the old planet for good.
+- Seas freeze into ice sheets and thaw again. Rivers freeze too, and each frozen hexagon adds a little water when it
+  thaws (`RIVER_ICE`), as polar snow does, so seas grow as a planet ages, to about half of it.
+- The rock in a meteor's crater is a prize that rivals race for (after `PEACE`, when they also begin to hunt): a yellow one (⚡) makes a glacier faster for a while, a
+  blue one (⬢) makes it wider at once. Larger craters give more.
 - Life goes from grass to forest to farms. Herds roam the green land. Farms bring towns, which live off the farms around
   them and grow into cities, metropolises and cities of the future, joined by roads and then cars (`town.rs`).
 - Rifts open often while the planet is young and now and then later, when an old range may also become a volcano again.
