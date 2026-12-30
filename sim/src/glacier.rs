@@ -42,6 +42,8 @@ pub struct Glacier {
     pub ice: VecDeque<Ice>,
     /// How many points have ever been laid, which tells the ones still there apart.
     pub laid: u32,
+    /// From 0 to 1. See `rival::choose`.
+    pub aggression: f32,
     /// Planet minutes left of the speed that a meteorite gave it.
     pub fast: f32,
     /// Until this tick its head cannot be hit again.
@@ -142,6 +144,7 @@ impl Glacier {
             laid: points as u32,
             safe_until: 0,
             fast: 0.0,
+            aggression: 0.5,
             tail_melt: 0.0,
             course: VecDeque::new(),
             tile,
@@ -400,15 +403,16 @@ impl Glacier {
 
     /// Cuts into ground that rises too steeply, under the head and just ahead of it, rather than climb it.
     pub fn dig(&mut self, planet: &mut Planet, under: &[usize]) {
+        let climbs = CLIMBS * planet.rugged;
         if self.bed.1 != self.tile {
             let surface = planet.heights[self.tile] + planet.depth(self.tile);
-            self.bed = (surface.min(self.bed.0 + CLIMBS), self.tile);
+            self.bed = (surface.min(self.bed.0 + climbs), self.tile);
         }
         let tiles = planet.tiles;
         let ahead = tiles.within(self.pos, 1.5 * TILE_WIDTH);
         for &tile in under.iter().chain(&ahead) {
             let away = tiles.centres[tile].distance(tiles.centres[self.tile]) / TILE_WIDTH;
-            planet.dig(tile, self.bed.0 + CLIMBS * away);
+            planet.dig(tile, self.bed.0 + climbs * away);
         }
     }
 

@@ -195,7 +195,7 @@ impl Life {
     /// What latitude alone takes from the mildness, so that only the weather decides on farms.
     fn latitude_cold(&self, planet: &Planet, tile: usize) -> f32 {
         let y = planet.tiles.centres[tile].y;
-        -crate::planet::POLE_COLD * y * y - crate::planet::ALTITUDE_COLD * planet.heights[tile]
+        -crate::planet::POLE_COLD * y * y - planet.chill() * planet.heights[tile]
     }
 }
 

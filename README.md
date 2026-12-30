@@ -34,7 +34,8 @@ cd ../sim && cargo test
 player, and reports how they went. Use it to judge changes to `params.csv`.
 
 The menu shows the worlds listed in `params.csv`: galaxies, whose planets share a sun, and for each planet how fast it
-runs, how many rivals it has, how warm it is, and how many volcanoes and meteors. The number in a sun is how many minutes
+runs, how many rivals it has and how aggressive they are, how warm it is, how many volcanoes and meteors, and how low and high its ground
+lies. The number in a sun is how many minutes
 it lasts at normal speed. You choose from it on your first visit, after a glacier is gone, and at a portal.
 
 `?world=EMBER&seed=5` in the address picks a planet. The same two always give the same one.
@@ -62,13 +63,18 @@ Progress is saved in the browser as the list of commands given, which are replay
   (`Game::steer`).
   The glacier glides through the middles of the edges it crosses, so a diagonal route is a straight line and not a
   zigzag, and the camera faces a point further along the path.
-- The wider the glacier the further out the view goes, up to the whole globe at `GLOBE_AT`.
+- The wider the glacier the further out the view goes, up to the whole globe at `GLOBE_AT`. Each width gained lets it drift
+  out to that limit (`DRIFTS_OUT`). Zooming by hand stops that until the next one.
+- A small glacier is seen from low behind it, for a fight, and a large one from high above, to plan its way (`LOW`, `ANGLE`).
+- The clock of a planet never stops. When your glacier is gone the others go on, and you can look all around and watch
+  before you set out again on the same planet, as it is by then. A planet you leave goes on too, until its sun dies.
+  For now each player has their own copy of every planet, as there is no server yet.
 - No words on screen. The hexagon at the bottom left shows the width, fills toward the next, and turns red
   while melting. The small clock beside the thermometer shows where the heat is going and empties until it gets there.
 - The heat eases between turning points 2 to 4 planet minutes apart, about a third of them mild (`climate.rs`).
   Glaciers slow down from `THAW` to a creep at `STANDSTILL`. One that
   keeps eating forest and farms can live through the heat. After about a planet hour the sun swells.
-- A run ends when the glacier has melted away, or with its sun.
+- A run ends when the glacier has melted away or been absorbed, or with its sun.
 - Neighbouring hexagons start at most one level apart, and the land falls from the poles to a dozen basins
   near the equator.
 - Magma is what changes the land. Now and then the deepest ground cracks along a line of up to 180
@@ -87,6 +93,8 @@ Progress is saved in the browser as the list of commands given, which are replay
   the wider they are (`Planet::grind`), which show once the ice is gone. Water finds new ways through them.
 - Where anything has grown there is soil. It wears down gently up to `SOFT_REACH` hexagons from ice, rivers and seas
   (`Planet::wash`), less the farther off. Rock only wears under a glacier and right beside it, with sheer walls.
+- A planet whose lowest and highest ground lie further apart than `LEVELS` is `rugged`: rivers, waves and glaciers wear it down faster by
+  the same factor, and it is no colder at the top.
 - A glacier climbs no steeper than `CLIMBS`. It cuts its way into cliffs and ridges, and leaves a gorge with sheer walls.
 - Meteors pelt a new planet and become rare as it calms down (`METEORS_EARLY`, `METEORS_CALM`). Each digs a crater with a rim and leaves a rock worth eating, more so the larger the crater
   (`Planet::strike`). None strikes a glacier.
@@ -116,6 +124,8 @@ Progress is saved in the browser as the list of commands given, which are replay
   `KEEPS_FAR` beyond it, and leaves the old planet for good.
 - Seas freeze into ice sheets and thaw again. Rivers freeze too, and each frozen hexagon adds a little water when it
   thaws (`RIVER_ICE`), as polar snow does, so seas grow as a planet ages, to about half of it.
+- Each rival has an aggression from 0 to 1 (`rival::choose`), near the average of its planet: how early, how far off and whom
+  it hunts, how much it fears stronger ones, and how late it goes home from the heat.
 - The rock in a meteor's crater is a prize that rivals race for (after `PEACE`, when they also begin to hunt): a yellow one (⚡) makes a glacier faster for a while, a
   blue one (⬢) makes it wider at once. Larger craters give more.
 - Life goes from grass to forest to farms. Herds roam the green land. Farms bring towns, which live off the farms around

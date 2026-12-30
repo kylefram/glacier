@@ -11,6 +11,11 @@ export interface World {
   warmth: number;
   rifts: number;
   meteors: number;
+  /** Levels of the lowest and the highest ground. */
+  lowest: number;
+  highest: number;
+  /** Of its rivals, from 0 to 1. */
+  aggression: number;
 }
 
 const about = (meaning: string) => meaning.split(". ")[0];
@@ -22,26 +27,36 @@ export const WORLDS: World[] = section("world").map(({ name, value, meaning }) =
   const [home, ...rest] = value.split(" ");
   const galaxy = galaxies.find((galaxy) => galaxy.name === home);
   if (!galaxy) throw new Error(`params.csv has no galaxy ${home} for ${name}`);
-  const [pace, rivals, warmth, rifts, meteors] = rest.map(Number);
-  return { name, galaxy, about: about(meaning), pace, rivals, warmth, rifts, meteors };
+  const [pace, rivals, warmth, rifts, meteors, lowest, highest, aggression] = rest.map(Number);
+  if (!(lowest >= 0 && highest > lowest && aggression >= 0 && aggression <= 1)) throw new Error(`params.csv has a wrong height or aggression for ${name}`);
+  return { name, galaxy, about: about(meaning), pace, rivals, warmth, rifts, meteors, lowest, highest, aggression };
 });
 
 /** In the order of World in lib.rs. */
-export const numbers = ({ galaxy, pace, rivals, warmth, rifts, meteors }: World) =>
-  new Float32Array([...galaxy.sun, pace, rivals, warmth, rifts, meteors]);
+export const numbers = ({ galaxy, pace, rivals, warmth, rifts, meteors, lowest, highest, aggression }: World) =>
+  new Float32Array([...galaxy.sun, pace, rivals, warmth, rifts, meteors, lowest, highest, aggression]);
 
 /** What tells planets apart: a sign, what it means, and how much of it there is. */
 const TRAITS: [sign: string, name: string, of: (world: World) => number][] = [
-  ["⏩", "speed", ({ pace }) => pace],
-  ["🔺", "rivals", ({ rivals }) => rivals],
-  ["🔥", "heat", ({ warmth }) => warmth + 0.06],
-  ["🌋", "volcanoes", ({ rifts }) => rifts],
-  ["☄️", "meteors", ({ meteors }) => meteors],
+  ["»", "speed", ({ pace }) => pace],
+  ["▲", "rivals", ({ rivals }) => rivals],
+  ["⚔︎", "aggression", ({ aggression }) => aggression],
+  ["☼", "heat", ({ warmth }) => warmth + 0.06],
+  ["♨︎", "volcanoes", ({ rifts }) => rifts],
+  ["☄︎", "meteors", ({ meteors }) => meteors],
+  ["△", "mountains", ({ lowest, highest }) => highest - lowest],
 ];
 
 /** A small picture of the planet, after its numbers. */
+const globes = new Map<string, HTMLCanvasElement>();
 function globe({ name, warmth, rifts, meteors }: World): HTMLCanvasElement {
-  const size = 128;
+  const cached = globes.get(name);
+  if (cached) {
+    const copy = Object.assign(document.createElement("canvas"), { width: cached.width, height: cached.height });
+    copy.getContext("2d")!.drawImage(cached, 0, 0);
+    return copy;
+  }
+  const size = 64;
   const canvas = Object.assign(document.createElement("canvas"), { width: size, height: size });
   const ctx = canvas.getContext("2d")!;
   const picture = ctx.createImageData(size, size);
@@ -62,6 +77,7 @@ function globe({ name, warmth, rifts, meteors }: World): HTMLCanvasElement {
     picture.data.set([...color.map((c) => c * lit), 255 * Math.min(1, (1 - Math.sqrt(flat)) * size / 2)], i * 4);
   }
   ctx.putImageData(picture, 0, 0);
+  globes.set(name, canvas);
   return canvas;
 }
 

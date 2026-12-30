@@ -77,7 +77,7 @@ pub struct WebGame(Game);
 impl WebGame {
     #[wasm_bindgen(constructor)]
     pub fn new(seed: u32, world: &[f32], width: f32) -> Result<Self, JsError> {
-        let numbers: [f32; 8] = world.try_into()?;
+        let numbers: [f32; 11] = world.try_into()?;
         if !numbers.iter().all(|n| n.is_finite()) {
             return Err(JsError::new("a world has 8 numbers"));
         }
@@ -108,6 +108,16 @@ impl WebGame {
             -1 => Steer::Right,
             _ => Steer::Straight,
         });
+    }
+
+    /// The player's glacier leaves the planet.
+    pub fn leave_planet(&mut self) {
+        self.0.leave_planet();
+    }
+
+    /// The player sets out anew, this many hexagons wide.
+    pub fn set_out_again(&mut self, width: f32) {
+        self.0.set_out_again(width);
     }
 
     pub fn tick(&mut self) {
@@ -142,7 +152,9 @@ impl WebGame {
             // Life waits under the snow of a cold spell, but shows through it.
             let life = self.0.life.cover(tile);
             let frosted = life.is_some() && planet.is_cold(climate, tile);
-            let level = (planet.heights[tile] as u8).min(127);
+            // Each planet shows the whole range of colours.
+            let level = (planet.heights[tile] / planet.rugged) as u8;
+            let level = level.min(127);
             [life.unwrap_or(own) as u8, level + 128 * frosted as u8]
         };
         tiles.iter().flat_map(cover).collect()
@@ -298,12 +310,19 @@ impl WebGame {
         vec![self.0.climate.heat, self.0.climate.swelling, wait, heat]
     }
 
-    /// The glacier has melted away, rather than gone with its planet.
+    /// The sun has burnt the planet, and its clock has stopped.
     #[wasm_bindgen(getter)]
-    pub fn is_lost(&self) -> bool {
-        self.0.me().has_melted()
+    pub fn is_burnt(&self) -> bool {
+        self.0.planet_is_dead()
     }
 
+    /// The tick at which the sun burns the planet.
+    #[wasm_bindgen(getter)]
+    pub fn last_tick(&self) -> f32 {
+        self.0.sun.life * 60.0 / crate::REAL_SECONDS_PER_TICK
+    }
+
+    /// The player has no glacier here.
     #[wasm_bindgen(getter)]
     pub fn is_over(&self) -> bool {
         self.0.is_over()

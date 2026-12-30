@@ -1,4 +1,7 @@
-/** [tick it was given at, hexagon picked, or -1, -2 or -3 for a turn left, straight on or right] */
+/**
+ * [tick it was given at, order]. An order is the hexagon picked, or -1, -2 or -3 for a turn left, straight on or right.
+ * -4 leaves the planet, and anything lower sets out anew: -5 is 1 wide, -6 is 2 wide, and so on.
+ */
 export type Command = [number, number];
 
 export interface Save {
@@ -6,13 +9,13 @@ export interface Save {
   /** When the last tick happened, in milliseconds since 1970. */
   seenAt: number;
   commands: Command[];
-  /** How wide the glacier was when it came through a portal. */
+  /** How wide the first glacier was. */
   width?: number;
 }
 
 // Raise the number whenever a change to the rules would replay old commands differently.
-const LAST = "glacier2-17:last";
-const key = (world: string, seed: number) => `glacier2-17:${world}:${seed}`;
+const LAST = "glacier2-18:last";
+const key = (world: string, seed: number) => `glacier2-18:${world}:${seed}`;
 
 export function load(world: string, seed: number): Save | undefined {
   try {
@@ -22,6 +25,16 @@ export function load(world: string, seed: number): Save | undefined {
       : undefined;
   } catch {
     return undefined; // storage blocked or damaged: begin afresh
+  }
+}
+
+/** The seed of the planet of a world that has been visited, and that goes on by itself. */
+export function visited(world: string): number | undefined {
+  try {
+    const seed = localStorage.getItem(`glacier2-18:${world}`);
+    return seed ? Number(seed) : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -78,6 +91,7 @@ let warned = false;
 export function store(world: string, seed: number, save: Save) {
   try {
     localStorage.setItem(key(world, seed), JSON.stringify(save));
+    localStorage.setItem(`glacier2-18:${world}`, String(seed));
     localStorage.setItem(LAST, `${world}:${seed}`);
   } catch (error) {
     if (!warned) console.error("Progress cannot be saved in this browser", error);
@@ -88,6 +102,7 @@ export function store(world: string, seed: number, save: Save) {
 export function remove(world: string, seed: number) {
   try {
     localStorage.removeItem(key(world, seed));
+    localStorage.removeItem(`glacier2-18:${world}`);
     localStorage.removeItem(LAST);
   } catch {
     // Nothing was saved in the first place.

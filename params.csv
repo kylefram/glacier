@@ -21,16 +21,16 @@ tiles,SPACING,f32,0.6955,"Average distance between hexagon centres, times TILES_
 galaxy,GOLDEN,text,#ffd24a 1 1 1,"A steady golden sun. Its colour, then how long it lives, how far the heat swings and how long each swing takes, as multiples of the numbers under climate."
 galaxy,BLUE,text,#8fc8ff 0.65 1.2 0.8,"A fierce blue sun, which burns out early. The same columns."
 galaxy,RED,text,#ff7a5c 1.6 0.85 1.25,"A calm red sun, which lasts longest. The same columns."
-world,HEARTH,text,GOLDEN 1 1 0 1 1,"A gentle planet to begin on. Its galaxy, then multiples of the normal play speed and number of rivals, how much warmer it is than normal, and multiples of the volcanoes and meteors."
-world,WARREN,text,GOLDEN 1.5 1.75 0 0.7 1,"A crowded, quick planet. The same columns."
-world,FORGE,text,GOLDEN 1 0.75 0.03 2 1,"A warm planet of volcanoes. The same columns."
-world,HUSH,text,GOLDEN 0.5 0.35 -0.03 0.5 0.5,"A slow, cold and lonely planet. The same columns."
-world,SPARK,text,BLUE 2 1 0 1 2,"A planet that races by. The same columns."
-world,ANVIL,text,BLUE 1.5 0.75 0.05 2 5,"A hot planet under constant meteors. The same columns."
-world,TALON,text,BLUE 1.5 2 -0.02 0.7 1,"A planet full of rivals. The same columns."
-world,DRIFT,text,RED 0.5 1 -0.03 1 0.5,"A slow, cold planet for long games. The same columns."
-world,EMBER,text,RED 1 1.25 0.04 1.6 1.5,"A warm, restless planet. The same columns."
-world,ELDER,text,RED 0.25 1.75 0 1 1,"The slowest planet, shared with many. The same columns."
+world,HEARTH,text,GOLDEN 1 1 0 1 1 0 20 0.3,"A gentle planet to begin on. Its galaxy, then multiples of the normal play speed and number of rivals, how much warmer it is than normal, multiples of the volcanoes and meteors, and the levels of its lowest ground (0 or more) and of its highest. The further apart these are the faster everything wears down. Magma can still build above the highest. Last, how aggressive its rivals are, from 0 to 1."
+world,WARREN,text,GOLDEN 1.5 1.75 0 0.7 1 0 20 0.6,"A crowded, quick planet. The same columns."
+world,FORGE,text,GOLDEN 1 0.75 0.03 2 1 0 45 0.5,"A warm planet of volcanoes. The same columns."
+world,HUSH,text,GOLDEN 0.5 0.35 -0.03 0.5 0.5 0 20 0.2,"A slow, cold and lonely planet. The same columns."
+world,SPARK,text,BLUE 2 1 0 1 2 0 20 0.6,"A planet that races by. The same columns."
+world,ANVIL,text,BLUE 1.5 0.75 0.05 2 5 0 30 0.5,"A hot planet under constant meteors. The same columns."
+world,TALON,text,BLUE 1.5 2 -0.02 0.7 1 0 20 0.9,"A planet full of rivals. The same columns."
+world,DRIFT,text,RED 0.5 1 -0.03 1 0.5 0 60 0.4,"A slow, cold planet for long games. The same columns."
+world,EMBER,text,RED 1 1.25 0.04 1.6 1.5 0 20 0.6,"A warm, restless planet. The same columns."
+world,ELDER,text,RED 0.25 1.75 0 1 1 0 40 0.7,"The slowest planet, shared with many. The same columns."
 climate,LIFE,f32,200,"How many planet minutes a sun lasts, give or take a twentieth."
 climate,COLD_START,f32,3.5,"Planet minutes of cold at the very start, so that a new glacier can move and grow."
 climate,GAP,pair,2 4,Planet minutes from one turning point of the heat to the next.
@@ -42,7 +42,7 @@ climate,SWELLING,f32,0.97,Share of its life after which the sun swells and burns
 climate,THAW,f32,0.35,"Above this heat glaciers slow down and melt, and rivers run."
 climate,HOT,f32,0.65,"Above this heat rivers boil away, and seas dry up into deserts."
 climate,STANDSTILL,f32,0.75,At this heat glaciers are slowest and melt fastest.
-planet,LEVELS,f32,20,Height of the highest ground in levels. Neighbouring hexagons are never more than one level apart.
+planet,LEVELS,f32,20,Levels between the lowest and the highest ground of a normal planet. Each world has its own. Neighbouring hexagons are never more than one level apart.
 planet,LEVEL_HEIGHT,f32,0.0053,Height of a level in planet radii: about a hexagon's width.
 planet,LAND_SCALE,f64,1.8,How finely continents vary. Higher means smaller ones.
 planet,HILLS,pair,7 0.35,"Hills: how closely they lie, and how high they are beside continents."
@@ -56,10 +56,12 @@ planet,ALTITUDE_COLD,f32,0.01,How much colder each level of altitude is.
 planet,WEATHER,f32,0.06,"How much warmth differs from place to place, which gives snow ragged edges."
 planet,FREEZING,f32,0.12,"Ground colder than this is under snow, and its water is ice."
 planet,FLOOD_MOST,usize,900,The most hexagons the sea can take in one turn.
+planet,WATER_MOVES,f32,0.15,"The most that the water one sees rises or falls each turn, in levels."
+planet,SHORE,f32,0.1,Water only takes land that lies this many levels below it.
 planet,ICE_DAM,f32,3,Freezing water only floods land once it stands this many levels above it.
 planet,DEEP,f32,1.5,Water deeper than this is drawn darker.
-planet,RIVER_LASTS,f32,0.6,Planet minutes that a river bed stays wet after water last ran down it.
-planet,DRYING,f32,0.6,"How fast the sea dries above HOT, in levels each turn for each unit of heat."
+planet,RIVER_LASTS,f32,1.2,Planet minutes that a river bed stays wet after water last ran down it.
+planet,DRYING,f32,0.3,"How fast the sea dries above HOT, in levels each turn for each unit of heat."
 planet,SNOWFALL,f32,0.03,Share of the water in the air that falls as deep snow each turn while the planet is cold.
 planet,SNOW_NEAR,f32,0.88,"Deep snow falls this near the poles or nearer, as the sine of the latitude."
 planet,SNOW_DRIFTS,usize,12,How many drifts of deep snow fall each turn.
@@ -124,11 +126,11 @@ life,SEEDS_REACH,f32,25,"How far the wind carries seeds at most, in hexagons."
 life,SCORCHING,f32,0.6,Dry land warmer than this turns to desert.
 life,DIES,f32,0.2,How likely life is to die back one stage each time it is looked at on scorching dry land.
 life,RECOVERS,f32,0.08,How likely desert is to become fertile again each time it is looked at while damp.
-rival,CARELESS,usize,4,One rival in this many ignores the forecast.
+rival,AGGRESSION_VARIES,f32,0.25,"How far each rival may be from the aggression of its world, up or down. The other numbers here are for a rival at 0.5."
 rival,THINKS_EVERY,u32,25,Ticks between choices.
 rival,FORESIGHT,usize,45,"The longest path a rival picks at once, in hexagons."
 rival,WARY,f32,70,"How far off rivals notice other glaciers, in hexagons."
-rival,HUNTS_AT,usize,6,"Rivals this many hexagons wide hunt weaker glaciers. Until then they only cut others by chance."
+rival,HUNTS_AT,f32,6,"Rivals this many hexagons wide hunt weaker glaciers. Until then they only cut others by chance."
 rival,BOLD,f32,1.6,How many times the mass of another makes a glacier hunt it or be feared.
 rival,ROCKS,f32,45,"How far off rivals go for a meteorite, in hexagons."
 rival,PEACE,f32,12,"Planet minutes before rivals hunt or race for meteorites, so that the planet is the first enemy."
@@ -194,6 +196,9 @@ view,TUNED_WIDTH,f32,0.029,Hexagon width that the camera was tuned for. Everythi
 view,APPARENT_RADIUS,f32,20,"How much larger than life the planet looks from close by, at that width."
 view,FURTHEST,f32,6,"Furthest view, where the whole globe shows."
 view,OUT_SMALL,f32,3,How many times further than the usual view a glacier 1 wide can look from.
+view,LOW,pair,0.9 0.1,"How low the camera stands behind a glacier 1 wide, for a fight, and behind one GLOBE_AT wide, for an overview: 0 looks down on the land, and 1 along the ground."
+view,ANGLE,pair,80 50,"Degrees that the view spans from top to bottom, for the same two."
+view,DRIFTS_OUT,f32,0.15,"How quickly the view drifts out to its limit once the glacier has grown a width, per second."
 view,GLOBE_AT,f32,30,Width in hexagons from which a glacier can look at the whole globe. In between the limit rises evenly.
 view,MAP_ZOOM,f32,10,How much further out the map starts than the view behind the glacier.
 view,LOOKS_AHEAD,f32,7,The camera faces the point on the path this many hexagons ahead.

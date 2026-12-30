@@ -23,7 +23,7 @@ use params::BUILD;
 use params::food::{FILLING, FRESH_SNOW, HERD, ICE, LIFE};
 pub use params::game::*;
 use params::glacier::MAGMA_BURNS;
-use params::rival::{CARELESS, FORESIGHT, THINKS_EVERY};
+use params::rival::{AGGRESSION_VARIES, FORESIGHT, THINKS_EVERY};
 use planet::{CRATER, METEORS, METEORS_CALM, METEORS_EARLY, METEORS_NEAR, METEORS_SIGHT};
 use planet::{DAMP_EVERY, FIRST_DRIFTS, FIRST_NEAR, FIRST_WATER, ICE_CUTS, Planet};
 use serde::{Deserialize, Serialize};
@@ -103,16 +103,54 @@ pub struct World {
     pub warmth: f32,
     pub rifts: f32,
     pub meteors: f32,
+    /// Levels of the lowest and the highest ground when the planet is new.
+    pub lowest: f32,
+    pub highest: f32,
+    /// How aggressive rivals are on average, from 0 to 1.
+    pub aggression: f32,
+}
+
+impl World {
+    fn temper(&self, rng: &mut Rng) -> f32 {
+        let off = rng.between(-AGGRESSION_VARIES, AGGRESSION_VARIES);
+        (self.aggression + off).clamp(0.0, 1.0)
+    }
 }
 
 impl Default for World {
     fn default() -> Self {
-        Self::from([1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0])
+        Self::from([
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            0.0,
+            1.0,
+            1.0,
+            0.0,
+            planet::LEVELS,
+            0.5,
+        ])
     }
 }
 
-impl From<[f32; 8]> for World {
-    fn from([life, swings, gaps, pace, rivals, warmth, rifts, meteors]: [f32; 8]) -> Self {
+impl From<[f32; 11]> for World {
+    fn from(
+        [
+            life,
+            swings,
+            gaps,
+            pace,
+            rivals,
+            warmth,
+            rifts,
+            meteors,
+            lowest,
+            highest,
+            aggression,
+        ]: [f32; 11],
+    ) -> Self {
         Self {
             life,
             swings,
@@ -122,6 +160,9 @@ impl From<[f32; 8]> for World {
             warmth,
             rifts,
             meteors,
+            lowest,
+            highest,
+            aggression,
         }
     }
 }
@@ -164,7 +205,7 @@ impl Game {
     pub fn on(world: World, seed: u32, width: f32) -> Self {
         let mut rng = Rng::new(seed);
         let sun = Sun::new(&mut rng, &world);
-        let mut planet = Planet::new(seed);
+        let mut planet = Planet::between(seed, world.lowest, world.highest);
         planet.restless = world.rifts;
         planet.drift(&mut rng, FIRST_DRIFTS, FIRST_WATER, FIRST_NEAR);
         let pole = if rng.unit() < 0.5 {
@@ -178,6 +219,7 @@ impl Game {
             let pole = if i % 2 == 0 { pole } else { -pole };
             let rival = set_out(&mut rng, &planet, pole, START_FAR, &glaciers).expect("room");
             glaciers.push(rival);
+            glaciers[i + 1].aggression = world.temper(&mut rng);
         }
         for glacier in &mut glaciers {
             glacier.settle(&mut planet);
@@ -225,7 +267,7 @@ impl Game {
         (build == BUILD).then(|| postcard::from_bytes(rest).ok())?
     }
 
-    /// Real minutes since the glacier set out.
+    /// Minutes on the clock of the planet. It never stops for a glacier, only when the sun dies.
     pub fn minute(&self) -> f32 {
         self.ticks as f32 * REAL_SECONDS_PER_TICK / 60.0
     }
@@ -283,9 +325,36 @@ impl Game {
         }
     }
 
-    /// Advances one fixed step.
+    /// The player's glacier leaves the planet, if it is still there. Its ice stays behind.
+    pub fn leave_planet(&mut self) {
+        let dead = self.glaciers[0].bury();
+        self.leave(dead);
+    }
+
+    /// The player sets out anew on the planet as it is by now, this many hexagons wide.
+    pub fn set_out_again(&mut self, width: f32) {
+        self.leave_planet();
+        let pole = if self.rng.unit() < 0.5 {
+            Vec3::Y
+        } else {
+            Vec3::NEG_Y
+        };
+        // Further from the pole if it is crowded there.
+        let (rng, planet) = (&mut self.rng, &self.planet);
+        let mut around = [START_NEAR, START_FAR, 1.0].into_iter();
+        if let Some(glacier) =
+            around.find_map(|off| set_out(rng, planet, pole, off, &self.glaciers))
+        {
+            self.glaciers[0] = glacier;
+            self.glaciers[0].arrive(width);
+            self.glaciers[0].settle(&mut self.planet);
+            self.absorbed = false;
+        }
+    }
+
+    /// Advances one fixed step. The planet goes on without the player's glacier.
     pub fn tick(&mut self) {
-        if self.is_over() {
+        if self.planet_is_dead() {
             return;
         }
         self.ticks += 1;
@@ -321,7 +390,7 @@ impl Game {
                     self.feed(i);
                 }
             }
-            for i in 1..self.glaciers.len() {
+            for i in 0..self.glaciers.len() {
                 if self.glaciers[i].has_melted() && !self.glaciers[i].trail.is_empty() {
                     let dead = self.glaciers[i].bury();
                     self.leave(dead);
@@ -372,7 +441,7 @@ impl Game {
                 continue;
             }
             let mut rng = std::mem::replace(&mut self.rng, Rng(0));
-            let tile = rival::choose(self, i, i % CARELESS != 0, &mut rng);
+            let tile = rival::choose(self, i, self.glaciers[i].aggression, &mut rng);
             self.rng = rng;
             let glacier = &mut self.glaciers[i];
             if let Some(on) = glacier.route(&self.planet, &self.climate, tile, false) {
@@ -549,6 +618,7 @@ impl Game {
             let (rng, planet) = (&mut self.rng, &self.planet);
             if let Some(rival) = set_out(rng, planet, pole, START_FAR, &self.glaciers) {
                 self.glaciers[i] = rival;
+                self.glaciers[i].aggression = self.world.temper(&mut self.rng);
                 self.glaciers[i].settle(&mut self.planet);
             }
         }
@@ -860,7 +930,7 @@ mod tests {
     fn worlds_differ_as_told() {
         let [normal, other] = [
             World::default(),
-            World::from([0.5, 1.2, 0.8, 2.0, 0.5, 0.05, 2.0, 1.0]),
+            World::from([0.5, 1.2, 0.8, 2.0, 0.5, 0.05, 2.0, 1.0, 0.0, 40.0, 1.0]),
         ]
         .map(|world| Game::on(world, 5, 1.0));
         assert_eq!(normal.glaciers.len(), RIVALS + 1);
@@ -868,6 +938,57 @@ mod tests {
         assert!((other.sun.life / normal.sun.life - 0.5).abs() < 1e-3);
         assert!(other.climate.heat != normal.climate.heat && other.climate.thaw() == 0.0);
         assert_eq!(other.planet.restless, 2.0);
+        let highest = |game: &Game| game.planet.heights.iter().copied().fold(0.0, f32::max);
+        assert!(highest(&other) > 1.6 * highest(&normal) && other.planet.rugged == 2.0);
+    }
+
+    #[test]
+    fn the_planet_goes_on_without_the_player() {
+        let mut game = Game::new(5);
+        for _ in 0..300 {
+            game.tick();
+        }
+        game.glaciers[0].mass = 0.0;
+        let before = game.glaciers[1].pos;
+        for _ in 0..600 {
+            game.tick();
+        }
+        assert!(game.is_over() && game.ticks == 900 && game.glaciers[1].pos != before);
+        assert!(game.me().trail.is_empty(), "its ice is left to thaw");
+
+        let mut same = Game::restore(&game.snapshot()).unwrap();
+        for game in [&mut game, &mut same] {
+            game.set_out_again(3.0);
+            for _ in 0..300 {
+                game.tick();
+            }
+        }
+        assert!(!game.is_over() && game.me().widths() == 3 && game.ticks == 1200);
+        assert_eq!(game.me().pos, same.me().pos);
+        // Leaving through a portal takes the glacier away, but not the planet.
+        game.leave_planet();
+        game.tick();
+        assert!(game.is_over() && !game.absorbed && game.ticks == 1201);
+    }
+
+    #[test]
+    fn aggression_decides_who_hunts() {
+        let mut game = Game::new(7);
+        game.glaciers.truncate(2);
+        game.ticks = (1.1 * params::rival::PEACE * 60.0 / DT) as u32;
+        game.climate = game.sun.climate(0.0);
+        let (at, ahead) = (game.me().pos, game.me().heading);
+        let far = (at + ahead * 50.0 * TILE_WIDTH).normalize();
+        lay(&mut game, 0, far, at.cross(ahead), 100.0);
+        lay(&mut game, 1, at, ahead, 250.0);
+        let target = game.me().pos + game.me().heading * 0.6 * at.distance(far);
+        let target = game.planet.tiles.at(target.normalize());
+        let hunts = |aggression| {
+            let picks =
+                (0..10).map(|seed| rival::choose(&game, 1, aggression, &mut Rng::new(seed)));
+            picks.filter(|&t| t == target).count()
+        };
+        assert_eq!([0.0, 1.0].map(hunts), [0, 10]);
     }
 
     #[test]

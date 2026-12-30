@@ -28,8 +28,13 @@ fn food(game: &Game, tile: usize) -> f32 {
 }
 
 /// The hexagon that glacier `me` would pick next: toward the most food in sight, away from stronger
-/// glaciers and after weaker ones. A careful one also heads for its pole in time for each hot spell.
-pub fn choose(game: &Game, me: usize, careful: bool, rng: &mut Rng) -> usize {
+/// glaciers and after weaker ones, and for its pole in time for each hot spell.
+///
+/// Its aggression runs from 0 to 1. At 0 it never attacks, fears much and goes home early. At 1 it hunts from
+/// the start, further off and almost its own size, fears nothing and stays out late. The numbers in params.csv
+/// are for one at 0.5.
+pub fn choose(game: &Game, me: usize, aggression: f32, rng: &mut Rng) -> usize {
+    let (hot, cool) = (2.0 * aggression, 2.0 * (1.0 - aggression));
     let (g, tiles) = (&game.glaciers[me], game.planet.tiles);
     let (wait, heat) = game.sun.forecast(game.minute());
     let north = Vec3::Y
@@ -39,22 +44,23 @@ pub fn choose(game: &Game, me: usize, careful: bool, rng: &mut Rng) -> usize {
     let pole = g.pos.y.signum();
     // Minutes home to the ice at a steady pace, with some to spare, against those until the heat.
     let home = 1.4 * (0.93f32.asin() - g.pos.y.abs().asin()).max(0.0) / 0.24;
-    let hot_soon = heat > 0.5 && home > wait;
-    let hot_now = game.climate.heat > 0.45 && heat > 0.35;
-    let retreat = careful && home > 0.0 && (hot_soon || hot_now);
+    let hot_soon = heat > 0.5 && home * (0.5 + 0.5 * cool) > wait;
+    let hot_now = game.climate.heat > 0.35 + 0.1 * hot && heat > 0.35;
+    let retreat = home > 0.0 && (hot_soon || hot_now);
 
     let mut fear = Vec3::ZERO;
-    let mut prey = (WARY * TILE_WIDTH, None);
+    let mut prey = (hot * WARY * TILE_WIDTH, None);
     for (i, other) in game.glaciers.iter().enumerate() {
         let away = other.pos.distance(g.pos);
-        if i == me || other.has_melted() || away > WARY * TILE_WIDTH {
+        if i == me || other.has_melted() || away > hot.max(1.0) * WARY * TILE_WIDTH {
             continue;
         }
         if other.mass > g.mass * BOLD {
-            fear += (g.pos - other.pos) / away * (1.0 - away / (WARY * TILE_WIDTH));
+            let near = (1.0 - away / (WARY * TILE_WIDTH)).max(0.0);
+            fear += (g.pos - other.pos) / away * near * cool;
         } else if game.minute() > PEACE
-            && g.widths() >= HUNTS_AT
-            && g.mass > other.mass * BOLD
+            && g.widths() as f32 >= HUNTS_AT * cool
+            && g.mass > other.mass * (1.0 + (BOLD - 1.0) * cool)
             && away < prey.0
         {
             prey = (away, Some(other));
@@ -76,7 +82,7 @@ pub fn choose(game: &Game, me: usize, careful: bool, rng: &mut Rng) -> usize {
     let rocks = rocks.map(|&(t, _)| (tiles.centres[t as usize].distance(g.pos), t as usize));
     let nearest = rocks.min_by(|a, b| a.0.total_cmp(&b.0));
     if let Some((away, rock)) = nearest
-        && away < ROCKS * TILE_WIDTH
+        && away < hot * ROCKS * TILE_WIDTH
         && game.minute() > PEACE
         && !retreat
         && fear == Vec3::ZERO

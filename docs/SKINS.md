@@ -109,12 +109,12 @@ from the hex value.
 
 ## Seeing it
 
-`npm run dev` in `web`, then open the address it prints. `?world=HEARTH&seed=6` always gives the same planet. To
+`npm run dev` in `web`, then open the address it prints. `?world=HEARTH&seed=4` always gives the same planet. To
 begin with a glacier of any width at any age, paste this in the console of the browser. It takes a few seconds, as it plays
 all the ticks first (750 are one planet minute).
 
 ```js
-const [world, seed, width, ticks] = ["HEARTH", 6, 60, 24000];
+const [world, seed, width, ticks] = ["HEARTH", 4, 60, 24000];
 const prefix = Object.keys(localStorage).find((key) => /^glacier2-\d+:last$/.test(key)).split(":")[0];
 localStorage.setItem(`${prefix}:${world}:${seed}`, JSON.stringify({ ticks, commands: [], width, seenAt: Date.now() + 1e5 }));
 location.href = `/?world=${world}&seed=${seed}`;
@@ -127,8 +127,9 @@ any game you have on that planet.
 |---|---|
 | Ice age, small glacier | 1, 0, 6 |
 | Ice age, wide glacier | 60, 3000, 6 |
-| Towns, cities, metropolises and future cities at once | 60, 24000, 6 |
-| Hot, with metropolises and herds | 60, 21000, 3 |
+| Hot, with towns, cities, metropolises and future cities at once | 60, 24000, 4 |
+| Cold, with metropolises under snow | 60, 24000, 6 |
+| Deep canyons with rivers in them, on DRIFT instead of HEARTH | 40, 9000, 4 |
 
 Scenes shift whenever a rule changes. Mega-cities and open portals have no ready scene: they come after about 35 planet
 minutes of real play.

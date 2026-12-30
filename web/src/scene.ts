@@ -12,11 +12,13 @@ import { People } from "./people";
 import { Sky } from "./sky";
 
 const { smoothstep } = THREE.MathUtils;
-const [TUNED_WIDTH, APPARENT_RADIUS, FURTHEST, MAP_ZOOM, DRAG, FLOAT, STRIKE, RIVALS_DRAWN, LOOKS_AHEAD, TURNS, OUT_SMALL, GLOBE_AT] = [
-  "TUNED_WIDTH", "APPARENT_RADIUS", "FURTHEST", "MAP_ZOOM", "DRAG", "FLOAT", "STRIKE", "RIVALS_DRAWN", "LOOKS_AHEAD", "TURNS", "OUT_SMALL", "GLOBE_AT",
+const [TUNED_WIDTH, APPARENT_RADIUS, FURTHEST, MAP_ZOOM, DRAG, FLOAT, STRIKE, RIVALS_DRAWN, LOOKS_AHEAD, TURNS, OUT_SMALL, GLOBE_AT, DRIFTS_OUT] = [
+  "TUNED_WIDTH", "APPARENT_RADIUS", "FURTHEST", "MAP_ZOOM", "DRAG", "FLOAT", "STRIKE", "RIVALS_DRAWN", "LOOKS_AHEAD", "TURNS", "OUT_SMALL", "GLOBE_AT", "DRIFTS_OUT",
 ].map((name) => number("view", name));
 /** The closest view, as a multiple of the usual one. */
 const NEAREST = 0.6;
+/** For the smallest glaciers, and for those that can see the globe. */
+const [LOW, ANGLE] = ["LOW", "ANGLE"].map((name) => text("view", name).split(" ").map(Number));
 
 /** The 3D view of one planet. Call dispose() before making another on the same renderer. */
 export class PlanetScene {
@@ -36,6 +38,9 @@ export class PlanetScene {
   private scale: number;
   /** Relative to the closest view, which backs away as the glacier widens. */
   private zoom = 1;
+  /** How wide the glacier was, and whether the view is drifting out because it has grown. */
+  private wide = Infinity;
+  private drifting = false;
   private zoomNow = 1;
   private closest = 0;
   private size = 0;
@@ -103,7 +108,7 @@ export class PlanetScene {
     canvas.onpointermove = (e) => {
       if (!pressed) {
         const dir = under(e);
-        return board.hover(dir && !onHead(dir) ? board.at(dir) : undefined);
+        return board.hover(dir && !game.is_over && !onHead(dir) ? board.at(dir) : undefined);
       }
       const [dx, dy] = [e.offsetX - pressed.x, e.offsetY - pressed.y];
       if (!pressed.moved && Math.hypot(dx, dy) < DRAG) return;
@@ -123,6 +128,7 @@ export class PlanetScene {
     canvas.onpointerleave = () => board.hover(undefined);
     canvas.onwheel = (e) => {
       e.preventDefault();
+      this.drifting = false; // until it grows again
       this.zoom = THREE.MathUtils.clamp(this.zoom * Math.exp(e.deltaY * 0.002), NEAREST, this.furthest());
     };
   }
@@ -152,9 +158,9 @@ export class PlanetScene {
     this.strikes.push({ at, radius: radius * this.tileWidth, age: 0 });
   }
 
-  /** How far out the view goes: the wider the glacier, the more it sees, up to the whole globe. */
+  /** How far out the view goes: the wider the glacier, the more it sees, up to the whole globe. Once it is gone nothing is hidden. */
   private furthest() {
-    const grown = Math.min((this.game.widths - 1) / (GLOBE_AT - 1), 1);
+    const grown = this.game.is_over ? 1 : Math.min((this.game.widths - 1) / (GLOBE_AT - 1), 1);
     const globe = FURTHEST / this.closest;
     return Math.min(Math.max(OUT_SMALL ** (1 - grown) * globe ** grown, this.map ? MAP_ZOOM : 0), globe);
   }
@@ -183,6 +189,9 @@ export class PlanetScene {
 
   render(pos: THREE.Vector3, heading: THREE.Vector3, seconds: number) {
     // A glacier that shrinks sees less again.
+    if (this.game.widths > this.wide) this.drifting = true;
+    this.wide = this.game.widths;
+    if (this.drifting && !this.map) this.zoom += (this.furthest() - this.zoom) * (1 - Math.exp(-DRIFTS_OUT * seconds));
     this.zoom = Math.min(this.zoom, this.furthest());
     this.zoomNow += (this.zoom - this.zoomNow) * (1 - Math.exp(-6 * seconds));
     if (!this.focus) {
@@ -239,8 +248,12 @@ export class PlanetScene {
     const behind = 1 - this.mapNow;
     const ground = this.surface(new Float32Array(focus.toArray()))[0];
     this.lift += (ground - this.lift) * settle;
-    // The closest view lies low over the ice and looks along the ground.
-    const low = (1 - smoothstep(this.zoomNow, NEAREST, 1.2)) * behind;
+    // A small glacier is in the thick of it, low over the ice and with a wide view. A large one looks down on the land to
+    // plan. From close by the view is always low, and the globe is seen from above.
+    const grown = THREE.MathUtils.clamp((2 * this.size / this.tileWidth - 1) / (GLOBE_AT - 1), 0, 1);
+    const [usual, spans] = [LOW, ANGLE].map(([small, large]) => small + (large - small) * grown);
+    this.camera.fov = spans * behind + 70 * this.mapNow;
+    const low = (usual + (1 - usual) * (1 - smoothstep(this.zoomNow, NEAREST, 1.2))) * behind * (1 - globe);
     const back = 0.3 * this.scale * (far / this.scale) ** 0.6 * behind * (1 + 0.5 * low);
     // The camera clears every hill between it and the glacier.
     const hills = this.surface(new Float32Array([0.35, 0.7, 1, 1.3].flatMap((share) =>
@@ -250,7 +263,14 @@ export class PlanetScene {
       .multiplyScalar(1 + this.lift + this.rise + (0.62 - 0.28 * smoothstep(far, 0.5 * this.scale, 3 * this.scale) * behind) * (1 - 0.45 * low) * far)
       .addScaledVector(forward, -back);
     this.camera.up.copy(focus).multiplyScalar(behind).addScaledVector(forward, this.mapNow).normalize();
-    this.camera.lookAt(focus.clone().multiplyScalar(1 + this.lift).addScaledVector(forward, (0.12 + 0.7 * low) * Math.min(far, 1) * behind));
+    // It aims ahead of the head, but never so far that the head slips off the screen.
+    const eye = this.camera.position;
+    const head = focus.clone().multiplyScalar(1 + this.lift);
+    const aim = head.clone().addScaledVector(forward, (0.12 + 0.7 * low) * Math.min(far, 1) * behind).sub(eye).normalize();
+    head.sub(eye).normalize();
+    const most = 0.35 * this.camera.fov * THREE.MathUtils.DEG2RAD;
+    aim.lerp(head, 1 - Math.min(1, most / (head.angleTo(aim) || 1)));
+    this.camera.lookAt(aim.add(eye));
     this.sky.light(climate, focus, this.camera.position, far, globe);
     bendUniforms.hazeDensity.value *= behind;
 

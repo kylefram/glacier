@@ -56,7 +56,12 @@ fn play(seed: u32, player: Player, most: f32, log: bool) -> Story {
     let (mut ticks, mut fed, mut moved) = (0u32, 0.0, 0.0);
     while !game.is_over() && game.minute() < most {
         if ticks.is_multiple_of(25) && game.me().course.len() < 3 {
-            let tile = choose(&game, 0, player == Player::Careful, &mut rng);
+            let tile = choose(
+                &game,
+                0,
+                if player == Player::Careful { 0.35 } else { 0.9 },
+                &mut rng,
+            );
             let clock = std::time::Instant::now();
             game.select(tile);
             story.slowest_click = story.slowest_click.max(clock.elapsed().as_secs_f32() * 1e3);

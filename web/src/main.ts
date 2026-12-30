@@ -4,7 +4,7 @@ import { Board } from "./board";
 import { readClimate } from "./look";
 import { PlanetMap } from "./map";
 import { number, text } from "./params";
-import { keep, kept, load, remove, type Save, store } from "./save";
+import { keep, kept, load, remove, type Save, store, visited } from "./save";
 import { PlanetScene } from "./scene";
 import { numbers, showWorlds, type World, WORLDS } from "./worlds";
 
@@ -68,11 +68,15 @@ let loading = true;
 /** Milliseconds of work before the page may draw again. */
 const SLICE = 40;
 
-/** Starts a planet, or picks it up where it would be by now. */
-async function start(nextWorld: World, nextSeed: number, width = 1) {
+/**
+ * Opens a planet as it is by now: its clock went on all the time. With a width a new glacier sets out there,
+ * and otherwise the one that was there goes on.
+ */
+async function start(nextWorld: World, nextSeed: number, width?: number): Promise<void> {
   const mine = ++starts;
   loading = true;
-  const saved: Save = load(nextWorld.name, nextSeed) ?? { ticks: 0, seenAt: Date.now(), commands: [], width };
+  const found = load(nextWorld.name, nextSeed);
+  const saved: Save = found ?? { ticks: 0, seenAt: Date.now(), commands: [], width: width ?? 1 };
   // The same commands at the same ticks rebuild the same game. A snapshot saves most of that work.
   const snapshot = await kept(nextWorld.name);
   if (mine !== starts) return;
@@ -83,6 +87,12 @@ async function start(nextWorld: World, nextSeed: number, width = 1) {
   let tick = restored ? snapshot!.ticks : 0;
   const from = tick;
   const now = Math.max(Date.now() - saved.seenAt, 0) / 1000 / fresh.real_seconds_per_tick + saved.ticks;
+  if (found && now >= fresh.last_tick) {
+    // Its sun died in the meantime, and another planet has formed.
+    fresh.free();
+    remove(nextWorld.name, nextSeed);
+    return start(nextWorld, randomSeed(), width);
+  }
   let sliced = performance.now();
   /** Lets the page draw now and then. Returns false if another planet has been asked for. */
   const breathe = async () => {
@@ -101,7 +111,7 @@ async function start(nextWorld: World, nextSeed: number, width = 1) {
   };
   while (true) {
     while (saved.commands[next]?.[0] === tick) apply(fresh, saved.commands[next++][1]);
-    if (tick >= saved.ticks || fresh.is_over) break;
+    if (tick >= saved.ticks || fresh.is_burnt) break;
     step();
     if (!(await breathe())) return;
   }
@@ -109,16 +119,21 @@ async function start(nextWorld: World, nextSeed: number, width = 1) {
   // Then play on through the time since.
   const away = Math.max(Date.now() - saved.seenAt, 0) / 1000;
   let left = away;
-  while (left >= fresh.real_seconds_per_tick && !fresh.is_over) {
+  while (left >= fresh.real_seconds_per_tick && !fresh.is_burnt) {
     left -= fresh.real_seconds_per_tick;
     step();
     if (!(await breathe())) return;
   }
   saved.ticks = tick;
+  if (found && width) {
+    apply(fresh, -4 - width);
+    saved.commands.push([tick, -4 - width]);
+  }
 
   const old = game;
   [game, save, unspent, world, seed] = [fresh, saved, left, nextWorld, nextSeed];
   closeMenu();
+  end.close();
   $("loading").hidden = true;
   show();
   old?.free();
@@ -147,7 +162,7 @@ function show() {
 
 /** Keeps the whole game as it is now, so that opening it again is quick. */
 function photograph() {
-  if (loading || game.is_over) return;
+  if (loading || game.is_burnt) return;
   keep(world.name, { seed, ticks: save.ticks, given: save.commands.length, game: game.snapshot() });
 }
 setInterval(photograph, number("view", "SNAPSHOT_EVERY") * 1000);
@@ -161,7 +176,12 @@ function remember() {
 addEventListener("pagehide", remember);
 
 /** See `Command`. */
-const apply = (game: Game, order: number) => (order < 0 ? game.steer(order + 2) : game.select(order));
+function apply(game: Game, order: number) {
+  if (order >= 0) game.select(order);
+  else if (order >= -3) game.steer(order + 2);
+  else if (order === -4) game.leave_planet();
+  else game.set_out_again(-4 - order);
+}
 
 /** Everything the player does goes through here, so that it is saved. */
 function command(order: number) {
@@ -188,9 +208,9 @@ function resizeMap() {
 $("map-button").onclick = $("close-map").onclick = resizeMap;
 const STEERS: Record<string, number> = { ArrowLeft: -1, ArrowUp: -2, ArrowRight: -3 };
 addEventListener("keydown", (e) => {
-  if (loading || end.open || document.body.classList.contains("menu") || e.metaKey || e.ctrlKey || e.repeat) return;
+  if (loading || document.body.classList.contains("menu") || e.metaKey || e.ctrlKey || e.repeat) return;
   if (e.key === "m" || (e.key === "Escape" && document.body.classList.contains("map"))) resizeMap();
-  if (e.key in STEERS) {
+  if (e.key in STEERS && !end.open) {
     e.preventDefault();
     command(STEERS[e.key]);
   }
@@ -247,19 +267,32 @@ function showStatus() {
 }
 
 const end = $<HTMLDialogElement>("end");
-/** Only the end of the glacier stops the game. */
+/** The glacier is gone, while its planet and the others there go on, unless the sun has burnt them all. */
 function checkEnd() {
-  if (!game.is_over || end.open) return;
+  if (!game.is_over || document.body.classList.contains("menu")) return;
   // A rival absorbed it, it melted, or the sun swallowed the planet.
-  setText("fate", game.absorbed ? "🦈" : game.is_lost ? "💧" : "☀️");
-  end.showModal();
+  setText("fate", game.is_burnt ? "☼" : game.absorbed ? "×" : "≈");
+  if (!end.open) end.show(); // not as a modal, so that one can still look around the planet
 }
-end.addEventListener("cancel", (e) => e.preventDefault()); // the only way on is a new planet
 $("again").onclick = () => {
-  end.close();
-  remove(world.name, seed);
-  start(world, randomSeed());
+  setOut(world, 1);
 };
+
+/** Sets out on the planet of a world as it is by now, or on a new one if there is none. */
+function setOut(to: World, width: number) {
+  if (game?.is_burnt) remove(world.name, seed);
+  else if (game && to === world) {
+    command(-4 - width);
+    end.close();
+    closeMenu();
+    show();
+    refreshPlan();
+    showStatus();
+    return;
+  } else if (game && !game.is_over) command(-4);
+  if (game) photograph();
+  start(to, visited(to.name) ?? randomSeed(), width);
+}
 
 /** The share of its width that a glacier takes along to another planet. */
 const keeps = (to: World) => number("game", to.galaxy === world.galaxy ? "KEEPS_NEAR" : "KEEPS_FAR");
@@ -272,8 +305,7 @@ function openMenu(portal: boolean) {
   const widthOn = (to: World) => Math.max(1, Math.floor(game.widths * keeps(to)));
   showWorlds($("menu"), portal ? world : undefined, portal ? widthOn : undefined, (to) => {
     const width = portal && !game.is_over ? widthOn(to) : 1;
-    if (game) remove(world.name, seed);
-    start(to, randomSeed(), width);
+    setOut(to, width);
   });
   $("stay").hidden = !portal;
 }
@@ -303,10 +335,12 @@ function frame(now: number) {
   // Wall-clock time, so the glacier keeps going while the tab is hidden or the computer sleeps.
   const seconds = Math.max(Date.now() - last, 0) / 1000;
   last = Date.now();
-  if (!game.is_over) unspent += seconds * warp();
+  if (!game.is_burnt) unspent += seconds * warp();
   let ticked = false;
   let [melted, grew, cut] = [false, false, 0];
-  while (unspent >= game.real_seconds_per_tick && !game.is_over) {
+  const began = performance.now();
+  // After a long absence it catches up over several frames.
+  while (unspent >= game.real_seconds_per_tick && !game.is_burnt && performance.now() - began < SLICE) {
     unspent -= game.real_seconds_per_tick;
     save.ticks++;
     ticked = true;
@@ -317,11 +351,11 @@ function frame(now: number) {
     const [x, y, z, radius] = game.impact();
     if (radius) scene!.strike(new Vector3(x, y, z), radius);
     const met = game.meetings();
-    for (let i = 0; i < met.length; i += 4) scene!.float(new Vector3().fromArray(met, i), met[i + 3] ? "💥" : "✂️", GAIN);
+    for (let i = 0; i < met.length; i += 4) scene!.float(new Vector3().fromArray(met, i), met[i + 3] ? "✹" : "✂", GAIN);
     gained += Math.max(game.mass - mass, 0);
     cut += game.cut;
-    if (game.opened) scene!.float(current.pos, "🌀", GAIN);
-    if (game.rock) scene!.float(current.pos, game.rock === 2 ? "⚡" : "⬢", GAIN);
+    if (game.opened) scene!.float(current.pos, "◎", GAIN);
+    if (game.rock) scene!.float(current.pos, game.rock === 2 ? "↯" : "⬢", GAIN);
     if (game.widths < widths) melted = true;
     if (game.widths > widths) grew = true;
   }
