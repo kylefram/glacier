@@ -6,16 +6,17 @@ use crate::climate::{BOILS, Climate, FREEZES, turns};
 use crate::glacier::Steer;
 use crate::life::{FARM, Life};
 use crate::pack::exact::{sin_cos, squared};
-use crate::pack::{Bits, Frost, PARTS, parts};
+use crate::pack::{Bits, Frost, PARTS, SLOTS, parts};
 use crate::params::food::SNOW_WATER;
 use crate::params::game::YOUNG;
+use crate::params::glacier::{SPRINGS, THAWS};
 pub use crate::params::planet::*;
 use crate::tiles::{SELF, TILE_COUNT, TILE_WIDTH, Tiles};
 use glam::{DVec3, Vec3};
 use noise::{Fbm, MultiFractal, NoiseFn, Perlin};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, VecDeque};
 
 /// Farther from water than life can reach.
 pub const DRY: u8 = u8::MAX;
@@ -52,6 +53,8 @@ const DRIFTS: usize = 12;
 const DRIFT: f32 = 4.0;
 const FIRST_NEAR: f32 = 0.72;
 const FIRST_WATER: f64 = 15.0;
+/// Hexagons of thawing ice for each river that springs from it, at least.
+const SPRING_APART: f32 = 30.0;
 /// Turns that ice on land takes to thaw once it is warm there.
 const ICE_LASTS: usize = 100;
 /// Ground lowered by this many levels gathers snow, which holds this much water for each of them. A share
@@ -209,8 +212,10 @@ pub struct Planet {
     /// Where something has grown since magma was last there.
     pub soil: Bits,
 
-    /// The ice of glaciers on each hexagon.
+    /// The ice on each hexagon where a glacier lies or has been.
     pub ice: Vec<Frost>,
+    /// The same by the slot of the glacier that left it.
+    trails: Vec<Trail>,
     /// The hexagons where magma ran into ice in the last turn.
     #[serde(skip)]
     pub scorched: Vec<u32>,
@@ -226,9 +231,42 @@ pub struct Planet {
     shut: bool,
 }
 
-/// Whether the meteorite on a hexagon makes a glacier faster, rather than wider.
-pub fn speeds(rock: u32) -> bool {
-    rock.is_multiple_of(2)
+/// The ice that glaciers in one slot have frozen. All but the hexagons that one lies on now is part of the
+/// land: it stays when that glacier has gone, thaws in the heat, and feeds nobody.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Trail {
+    /// Its hexagons, newest first, and some where the ice is gone by now, as `Planet::ice` tells.
+    #[serde(skip)]
+    pub ice: VecDeque<(u32, Frost)>,
+    /// How many were ever frozen, and how many still are.
+    laid: u32,
+    left: u32,
+    /// Water in all of it together, in hexagons one level deep.
+    water: f64,
+    /// Hexagons thawed, not yet enough for a whole one.
+    melted: f32,
+}
+
+impl Trail {
+    #[cfg(test)]
+    pub fn water(&self) -> f64 {
+        self.water
+    }
+}
+
+/// What a meteorite does for the glacier that takes it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Gift {
+    Width,
+    /// For a while.
+    Speed,
+    /// A view of the whole globe, for a while. The rules only keep the time.
+    Sight,
+}
+
+/// What the meteorite on a hexagon gives.
+pub fn gift(rock: u32) -> Gift {
+    [Gift::Speed, Gift::Width, Gift::Sight][rock as usize % 3]
 }
 
 /// Works through hexagons from the lowest up.
@@ -428,6 +466,7 @@ impl Planet {
             desert: Bits::new(TILE_COUNT),
             soil: Bits::new(TILE_COUNT),
             ice: vec![Frost::default(); TILE_COUNT],
+            trails: vec![Trail::default(); SLOTS],
             scorched: Vec::new(),
             shifts: 0,
             meteorites: Vec::new(),
@@ -439,15 +478,24 @@ impl Planet {
     }
 
     /// Works out again what a snapshot leaves out.
-    pub fn complete(&mut self, climate: &Climate) {
+    pub fn complete(&mut self) {
         self.ground = Ground::new(self.seed, self.lowest, self.highest).0;
         for (tile, &sea) in self.sea.iter().enumerate() {
             if sea > 0 {
                 self.seas[sea as usize - 1].tiles.push(tile as u32);
             }
         }
-        let runs = |&t: &u32| self.ran_within(climate, t as usize, DAMP_LASTS);
+        // Also those that ran dry since the last turn, which `freeze_rivers` still has to clear.
+        let runs = |&t: &u32| self.streamed[t as usize] > FROZEN;
         self.rivers = (0..TILE_COUNT as u32).filter(runs).collect();
+        let ice = self.ice.iter().enumerate();
+        let mut ice: Vec<_> = ice.filter(|(_, frost)| frost.is_ice()).collect();
+        ice.sort_by_key(|(_, frost)| Reverse(frost.at()));
+        for (tile, &frost) in ice {
+            self.trails[frost.slot() as usize]
+                .ice
+                .push_back((tile as u32, frost));
+        }
     }
 
     /// Whether a snapshot fits this planet at all.
@@ -458,6 +506,7 @@ impl Planet {
             && whole(self.down.len())
             && whole(self.sea.len())
             && whole(self.ice.len())
+            && self.trails.len() == SLOTS
             && self.sea.iter().all(|&sea| sea <= seas)
     }
 
@@ -720,19 +769,69 @@ impl Planet {
         self.shifted = true;
     }
 
-    /// Freezes a hexagon under a glacier, over any older ice there.
-    pub fn freeze(&mut self, tile: usize, frost: Frost) {
+    // ---- The ice of glaciers
+
+    /// Freezes a hexagon under a glacier, which takes over the water of any older ice there.
+    pub fn freeze(&mut self, slot: u8, tile: usize) {
+        let water = self.clear(tile);
+        let trail = &mut self.trails[slot as usize];
+        trail.laid += 1;
+        trail.left += 1;
+        trail.water += water;
+        self.ice[tile] = Frost::new(slot, trail.laid);
+        trail.ice.push_front((tile as u32, self.ice[tile]));
         self.shifts += 1;
-        self.ice[tile] = frost;
     }
 
-    /// Bares the ground where this ice was, unless newer ice lies there now.
-    pub fn bare(&mut self, gone: impl IntoIterator<Item = (u32, Frost)>) {
-        for (tile, frost) in gone {
-            if self.ice[tile as usize] == frost {
-                self.ice[tile as usize] = Frost::default();
-                self.shifts += 1;
-            }
+    /// Takes the ice of a glacier off a hexagon. Returns the water in it.
+    pub fn clear(&mut self, tile: usize) -> f64 {
+        let frost = std::mem::take(&mut self.ice[tile]);
+        if !frost.is_ice() {
+            return 0.0;
+        }
+        self.shifts += 1;
+        let trail = &mut self.trails[frost.slot() as usize];
+        let water = trail.water / trail.left as f64;
+        trail.left -= 1;
+        trail.water -= water;
+        water
+    }
+
+    /// Water that a glacier has taken stays in the ice it leaves.
+    pub fn soak(&mut self, slot: u8, water: f64) {
+        self.trails[slot as usize].water += water;
+    }
+
+    pub fn trails(&self) -> &[Trail] {
+        &self.trails
+    }
+
+    /// One turn of thawing for the ice of a slot, the oldest first. The newest hexagons, which a glacier still
+    /// lies on, stay. The water runs off in rivers all along it.
+    pub fn thaw(&mut self, climate: &Climate, slot: usize, lies_on: usize) {
+        let (heat, ice) = (climate.thaw(), &self.ice);
+        let trail = &mut self.trails[slot];
+        if heat == 0.0 || trail.left as usize <= lies_on {
+            return;
+        }
+        trail
+            .ice
+            .retain(|&(tile, frost)| ice[tile as usize] == frost);
+        let free = trail.ice.len() - lies_on;
+        trail.melted += (THAWS.0 * free as f32 + THAWS.1) * heat;
+        let count = (trail.melted as usize).min(free);
+        trail.melted = (trail.melted - count as f32).min(1.0);
+        let most = 1.0 + SPRINGS * heat;
+        let springs = most.min(free as f32 / SPRING_APART).max(1.0) as usize;
+        let at = |i: usize| trail.ice[lies_on + free * i / springs - 1].0;
+        let springs: Vec<u32> = (1..=springs).map(at).collect();
+        let gone = trail.ice.split_off(trail.ice.len() - count);
+        let water: f64 = gone
+            .iter()
+            .map(|&(tile, _)| self.clear(tile as usize))
+            .sum();
+        for &spring in &springs {
+            self.pour(climate, spring as usize, water / springs.len() as f64);
         }
     }
 
@@ -1489,7 +1588,7 @@ mod tests {
         turns(&mut planet, 0.45);
         assert!(planet.is_sea(middle) && planet.count_sea() > 20);
 
-        planet.ice[middle] = Frost::new(9, 1);
+        planet.freeze(9, middle);
         assert!(
             !planet.strike(at_, 5.0, &at(0.45, 9.0), &mut life),
             "never on a glacier"
@@ -1556,7 +1655,7 @@ mod tests {
             .within(planet.tiles.centres[from], 4.0 * TILE_WIDTH);
         for tile in around {
             if !near.contains(&tile) {
-                planet.ice[tile] = Frost::new(9, 1);
+                planet.freeze(9, tile);
             }
         }
         assert!(!planet.is_chilled(from));

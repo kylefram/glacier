@@ -39,6 +39,7 @@ const STRIDE = 7;
 /** The ice on one hexagon, as it is drawn and as it should be. */
 interface Piece {
   up: THREE.Vector3;
+  /** How wide the glacier was that made it, so that it keeps its height when that has gone on. */
   widths: number;
   kind: number;
   /** How much of its full height it has: it rises when it freezes, and sinks before it is gone. */
@@ -93,8 +94,9 @@ export class IceField {
     const read = moved || (drawn.shifts !== game.shifts && now - drawn.time >= 0.1);
     if (read) this.read(view, radius, now);
 
-    // The ground is carved away in steps, and the ice comes down after it slowly.
-    const [settle, sink] = [4, 0.7].map((rate) => 1 - Math.exp(-rate * seconds));
+    // Ice builds up over a few steps of the glacier, and then stays as high as it is. It keeps to the ground, which moves
+    // smoothly by itself but is only read now and then.
+    const [settle, sink] = [2.5, 6].map((rate) => 1 - Math.exp(-rate * seconds));
     const { instanceMatrix } = this.mesh;
     let [n, first, last] = [0, Infinity, -1];
     for (const piece of this.pieces.values()) {
@@ -135,7 +137,7 @@ export class IceField {
       const old = pieces.get(tile);
       // Ice that only came into view has long been there.
       const fresh = up.distanceTo(drawn.at) < 0.98 * drawn.known;
-      return [tile, { up, widths, kind, left, ground: heights[n], grown: old?.grown ?? (fresh ? 0 : left), foot: old?.foot ?? heights[n], look: old?.look ?? lookOf(up) }];
+      return [tile, { up, widths: old?.widths ?? widths, kind, left, ground: heights[n], grown: old?.grown ?? (fresh ? 0 : left), foot: old?.foot ?? heights[n], look: old?.look ?? lookOf(up) }];
     }));
     this.drawn = { shifts: game.shifts, at: view.clone(), radius, known, time: now };
     this.mesh.count = 2 * order.length;

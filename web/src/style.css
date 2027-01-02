@@ -13,14 +13,15 @@ button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 #map-button { position: fixed; top: 16px; left: 16px; width: 150px; height: 150px; border-radius: 50%; background: none; box-shadow: 0 0 0 1px #ffffff40; }
 #map-button:hover { box-shadow: 0 0 0 3px #86d3f2; }
 #map { display: block; width: 100%; height: 100%; border-radius: 50%; }
-/* A hexagon that fills up toward the next width. */
+/* A hexagon that fills up toward the next size. */
 #glacier { position: fixed; left: 20px; bottom: 20px; width: 72px; height: 82px; display: grid; place-items: center; background: #05080fa0; clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%); }
 #glacier i { position: absolute; left: 0; right: 0; bottom: 0; height: var(--grown); background: linear-gradient(#bfe6f8, #5cb0dc); transition: height 0.4s; }
 #glacier.melting { animation: melting 0.8s ease-in-out infinite alternate; }
 #glacier.melting i { background: linear-gradient(#ffb199, #ff3b1f); }
 @keyframes melting { to { background: #a3200e; } }
 #glacier b { position: relative; font-size: 28px; text-shadow: 0 1px 5px #05202d, 0 0 2px #05202d; }
-#boost { position: fixed; left: 100px; bottom: 38px; width: 46px; height: 46px; display: grid; place-items: center; border-radius: 50%; font-size: 22px; background: radial-gradient(#1d2433 58%, #0000 60%), conic-gradient(#ffb21a var(--left), #05080f80 0); }
+#who { position: fixed; left: 20px; bottom: 108px; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; text-shadow: 0 1px 5px #05202d, 0 0 2px #05202d; pointer-events: none; }
+#boost, #sight { position: fixed; left: 100px; bottom: 38px; width: 46px; height: 46px; display: grid; place-items: center; border-radius: 50%; font-size: 22px; background: radial-gradient(#1d2433 58%, #0000 60%), conic-gradient(var(--gift) var(--left), #05080f80 0); }
 #planet { position: fixed; right: 20px; top: 20px; width: 60px; display: grid; justify-items: center; gap: 10px; }
 #sun { width: var(--sun); height: var(--sun); border-radius: 50%; background: var(--sunlight); box-shadow: 0 0 16px var(--sunlight); }
 #thermometer { position: relative; width: 34px; height: 150px; }
@@ -30,27 +31,65 @@ button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 #thermometer #forecast { right: auto; left: calc(100% - 7px); width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--next); background: conic-gradient(var(--next) var(--wait), #05080f80 0); opacity: 0.85; transition: bottom 1s; }
 #thermometer span { position: absolute; right: 100%; margin-right: -4px; translate: 0 50%; font-size: 14px; }
 #options { position: fixed; right: 16px; bottom: 16px; display: flex; gap: 8px; }
+#exit[aria-pressed="true"] { background: #d8341c; scale: 1.2; }
+body:has(#end[open]) #exit { display: none; }
 #close-map { position: fixed; top: 16px; left: 16px; }
-#loading { z-index: 3; position: fixed; top: 0; left: 0; width: 100%; height: 4px; accent-color: #86d3f2; }
-body.map :is(#map-button, #glacier, #boost) { display: none; }
+#loading { z-index: 3; position: fixed; top: 0; left: 0; width: 100%; height: 10px; accent-color: #86d3f2; }
+#boost { --gift: #ffb21a; }
+#sight { --gift: #35e0b8; bottom: 90px; }
+body.map :is(#map-button, #glacier, #who, #boost, #sight) { display: none; }
 body:not(.map) #close-map { display: none; }
 [hidden] { display: none !important; }
 #end[open] { position: fixed; inset: auto 0 24px; z-index: 1; width: max-content; margin: 0 auto; border: 0; padding: 10px 18px; display: flex; align-items: center; gap: 14px; border-radius: 40px; background: #05080fb0; color: inherit; }
 body:has(#end[open]) #recenter { bottom: 100px; }
 #fate { margin: 0; font-size: 44px; line-height: 1; color: #ff9c8a; }
-#menu { display: none; position: fixed; inset: 0; z-index: 2; overflow: auto; padding: 24px; background: radial-gradient(circle at 20% 10%, #16233f, #05080f 70%); }
-body.menu #menu { display: grid; align-content: safe center; gap: 28px; }
-.galaxy { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 20px; padding: 12px; border-radius: 160px; background: radial-gradient(ellipse at 10% 50%, color-mix(in srgb, var(--color) 28%, transparent), transparent 70%); }
-.sun { width: 110px; height: 110px; margin-right: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 30px; font-weight: 700; color: #1d2433; background: radial-gradient(circle, #fff, var(--color) 60%); box-shadow: 0 0 50px var(--color); }
-.planet { position: relative; width: 150px; padding: 10px 14px; border-radius: 20px; background: none; transition: scale 0.2s, background 0.2s; }
-.planet:hover, .planet:focus-visible { scale: 1.08; background: #ffffff14; }
+#menu { display: none; position: fixed; inset: 0; z-index: 2; overflow: hidden; background: radial-gradient(circle at 20% 10%, #16233f, #05080f 70%); }
+body.menu #menu { display: block; }
+.universe, .system { position: absolute; inset: 0; transition: transform 0.6s ease-in-out, opacity 0.6s; }
+.universe { transform-origin: var(--at); }
+.near .universe { transform: translate(var(--to-middle)) scale(6); opacity: 0; }
+.system { --room: min(38vh, 30vw); transform: scale(0.15); opacity: 0; background: radial-gradient(circle, color-mix(in srgb, var(--color) 40%, transparent), transparent calc(1.3 * var(--room))); }
+.near .system { transform: none; opacity: 1; }
+.galaxy { position: absolute; left: var(--along); top: var(--across); translate: -50% -50%; width: calc(var(--size) * max(160px, min(48vmin, 26vw))); aspect-ratio: 1; border-radius: 50%; background: radial-gradient(circle, color-mix(in srgb, var(--color) 45%, transparent), transparent 68%); transition: scale 0.2s; }
+.galaxy:hover, .galaxy:focus-visible { scale: 1.1; }
+.galaxy canvas { width: 100%; height: 100%; animation: turn 180s linear infinite; }
+@media (orientation: portrait) { .galaxy { left: var(--across); top: var(--along); } }
+@keyframes turn { to { rotate: 1turn; } }
+.sun { position: absolute; left: 50%; top: 50%; translate: -50% -50%; width: min(64px, 12vw); aspect-ratio: 1; border-radius: 50%; --age: #fff; background: radial-gradient(circle, #fff, var(--age) 60%); box-shadow: 0 0 50px var(--age); }
+.facts { position: absolute; left: 50%; top: calc(50% + min(36px, 7vw)); translate: -50% 0; z-index: 1; display: flex; gap: 14px; padding: 6px 12px; border-radius: 16px; background: #05080fc0; color: #e6f1f7; font-size: 15px; white-space: nowrap; pointer-events: none; }
+.facts span { display: flex; align-items: center; gap: 6px; }
+.facts span::before { content: ""; width: 12px; height: 12px; border-radius: 50%; background: var(--age, radial-gradient(circle at 35% 30%, #bfe6f8, #2f6f9c)); }
+.facts .pace::before { content: "»"; width: auto; height: auto; background: none; color: #86d3f2; font-weight: 700; }
+.facts .entry::before { width: 15px; height: 17px; border-radius: 0; background: linear-gradient(#bfe6f8, #5cb0dc); clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%); }
+.closed .facts .entry { color: #ff9c8a; }
+.galaxy.closed :is(canvas, .sun) { opacity: 0.35; }
+.system .facts { top: 16px; }
+.galaxy .facts { display: grid; grid-template-columns: auto auto; gap: 6px 14px; }
+.galaxy:not(:hover, :focus-visible) .facts { visibility: hidden; }
+.orbit { position: absolute; left: 50%; top: 50%; translate: -50% -50%; height: calc(2 * var(--room) * var(--high)); aspect-ratio: var(--ellipse); border: 1px solid color-mix(in srgb, var(--color) 60%, transparent); border-radius: 50%; pointer-events: none; }
+.orbit:has(+ .place:is(:hover, :focus-within)) { border: 3px solid var(--color); }
+.rock { position: absolute; width: var(--size); height: calc(0.8 * var(--size)); background: linear-gradient(120deg, #cdbfb2, #6d625c); clip-path: polygon(30% 0, 75% 8%, 100% 45%, 82% 90%, 40% 100%, 0 62%); offset-path: ellipse(50% 50% at 50% 50%); offset-distance: calc(100% * var(--start)); offset-anchor: 50% calc(50% + var(--off)); animation: lap var(--lap) linear calc(-1 * var(--start) * var(--lap)) infinite; }
+@keyframes lap { from { offset-distance: 0%; } to { offset-distance: 100%; } }
+.place { z-index: 1; position: absolute; left: calc(50% + var(--room) * var(--x)); top: calc(50% + var(--room) * var(--y)); translate: -50% -50%; width: min(20vh, 19vw); aspect-ratio: 1; }
+.place:is(:hover, :focus-within) { z-index: 2; }
+.planet { width: 100%; height: 100%; border-radius: 50%; background: none; transition: scale 0.2s; }
+.planet:is(:hover, :focus-visible) { scale: 1.08; }
 .planet:disabled { opacity: 0.35; pointer-events: none; }
+.planet canvas { display: block; width: 100%; height: 100%; }
+.count { position: absolute; right: 0; bottom: 0; width: 38px; height: 38px; border-radius: 50%; border: 2px solid #1d2433; font-size: 16px; font-weight: 700; color: #1d2433; background: color-mix(in srgb, #ff4a2a var(--anger), #bfe6f8); }
+.roster { visibility: hidden; position: absolute; margin-left: 100%; display: grid; grid-auto-flow: column; grid-template-rows: repeat(12, auto); gap: 2px 18px; width: max-content; padding: 10px 14px; border-radius: 16px; background: #05080fe8; color: #e6f1f7; font-size: 14px; pointer-events: none; }
+.count:is(:hover, :focus) .roster { visibility: visible; }
+.roster span { display: flex; justify-content: space-between; align-items: center; gap: 14px; }
+.roster b { min-width: 24px; color: #86d3f2; text-align: right; }
+.planet > b { position: absolute; top: 0; right: 0; width: 38px; height: 43px; display: grid; place-items: center; font-size: 17px; color: #05202d; background: linear-gradient(#bfe6f8, #5cb0dc); clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%); }
+.back { position: absolute; top: 16px; left: 16px; }
+@media (prefers-reduced-motion: reduce) { .universe, .system { transition: none; } .galaxy canvas, .rock { animation: none; } }
+/* 16px, or an iPhone zooms in to type. */
+#name { display: none; position: fixed; bottom: 20px; left: 50%; translate: -50%; z-index: 3; width: 200px; padding: 10px 16px; border: 2px solid #ffffff40; border-radius: 24px; background: #05080fc0; color: inherit; font: 600 16px system-ui, sans-serif; text-align: center; }
+#name:focus { outline: none; border-color: #86d3f2; }
+body.menu #name { display: block; }
 #stay { display: none; position: fixed; top: 16px; right: 16px; z-index: 2; }
 body.menu #stay { display: block; }
-.planet canvas { display: block; width: 92px; height: 92px; margin: 0 auto 8px; }
-.trait { display: flex; align-items: center; gap: 6px; font-size: 12px; line-height: 1.35; }
-.trait i { flex: 1; height: 5px; border-radius: 3px; background: linear-gradient(90deg, var(--color) var(--much), #ffffff20 0); }
-.planet b { position: absolute; top: 4px; right: 18px; width: 38px; height: 43px; display: grid; place-items: center; font-size: 17px; color: #05202d; background: linear-gradient(#bfe6f8, #5cb0dc); clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%); }
 #leave { width: 72px; height: 72px; font-size: 36px; margin-right: 16px; }
 #again { width: 72px; height: 72px; font-size: 36px; background: #2f7fa3; }
 @media (max-width: 760px) { #map-button { width: 110px; height: 110px; } }

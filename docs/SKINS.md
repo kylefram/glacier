@@ -17,7 +17,7 @@ two should live side by side, the seam to build is a choice of `view`, `models` 
    Anything that is worked out anew in each frame will flicker.
 5. **The same place always looks the same.** Take variety from the position or the number of the hexagon (`lookOf`,
    `scatter`, `hash`), never from `Math.random()`.
-6. **60 frames a second** with a glacier 100 wide.
+6. **60 frames a second** with a glacier of size 50.
 7. **No rules.** Leave `sim/src` alone, and every row of `params.csv` outside the sections below.
 
 ## Where the look lives
@@ -28,8 +28,9 @@ Start at the top: most skins need only the first two rows.
 |---|---|
 | Colours of the ground | `covers` in `params.csv`: two colours each, for the lowest and the highest ground |
 | Colours of buildings, animals, roads, cars, rocks, portals | `models` in `params.csv` |
-| Path, tints of rivals' and dead ice, signs over rivals | `PATH`, `RIVAL`, `DEAD`, `STRONGER`, `WEAKER` under `view` |
-| Colour of each sun | the first value of the `galaxy` rows (the numbers after it are rules) |
+| Path, tints of rivals and of the ice left behind, signs over rivals | `PATH`, `RIVAL`, `DEAD`, `STRONGER`, `WEAKER` under `view` |
+| Colour of each galaxy | the first value of the `galaxy` rows (the numbers after it are rules) |
+| Colour of a sun as it ages | `sunColor()` in `web/src/worlds.ts`, and `sunColor` in `web/src/sky.ts` |
 | How tall hills are drawn | `RELIEF` under `view` |
 | Shapes of all that stands on the ground | `web/src/models.ts` |
 | Shape, colour and thickness of ice | `block()`, `lookOf()`, `WHITE`, `BLUE`, `THICK` and `IceField` in `web/src/body.ts` |
@@ -48,7 +49,7 @@ Changes to TypeScript and CSS show at once.
 - `covers` must keep its names and its order, which is that of `Cover` in `sim/src/planet.rs`. Shaders find covers by
   these names.
 - Lists of colours keep their length and order. `TOWN` is wall, roof, other wall. `MEGA` is tower, magma, block,
-  light. `PORTAL` is ring, inside. `METEORITES` is speed, width. `METROPOLIS` and `FUTURE` need at least four, as the
+  light. `PORTAL` is ring, inside. `METEORITES` is speed, width, sight. `METROPOLIS` and `FUTURE` need at least four, as the
   fourth is used by name for masts and spires. `CITY` and `CAR` can have any number.
 - Colours are six-digit hex. Put quotes around a value or a note that has a comma in it.
 
@@ -110,26 +111,26 @@ from the hex value.
 ## Seeing it
 
 `npm run dev` in `web`, then open the address it prints. `?world=HEARTH&seed=4` always gives the same planet. To
-begin with a glacier of any width at any age, paste this in the console of the browser. It takes a few seconds, as it plays
+begin with a glacier of any size at any age, paste this in the console of the browser. It takes a few seconds, as it plays
 all the ticks first (750 are one planet minute).
 
 ```js
-const [world, seed, width, ticks] = ["HEARTH", 4, 60, 24000];
+const [world, seed, level, ticks] = ["HEARTH", 4, 30, 24000];
 const prefix = Object.keys(localStorage).find((key) => /^glacier2-\d+:last$/.test(key)).split(":")[0];
-localStorage.setItem(`${prefix}:${world}:${seed}`, JSON.stringify({ ticks, commands: [], width, seenAt: Date.now() + 1e5 }));
+localStorage.setItem(`${prefix}:${world}:${seed}`, JSON.stringify({ ticks, commands: [], level, seenAt: Date.now() + 1e5 }));
 location.href = `/?world=${world}&seed=${seed}`;
 ```
 
 The time set ahead stops the planet from also playing through the seconds it takes to load. Run this from a different planet than the one it opens, because a page saves its own planet as it closes. It also replaces
 any game you have on that planet.
 
-| Scene | `width`, `ticks`, seed on HEARTH |
+| Scene | `level`, `ticks`, seed on HEARTH |
 |---|---|
-| Ice age, small glacier | 1, 0, 6 |
-| Ice age, wide glacier | 60, 3000, 6 |
-| Hot, with towns, cities, metropolises and future cities at once | 60, 24000, 4 |
-| Cold, with metropolises under snow | 60, 24000, 6 |
-| Deep canyons with rivers in them, on DRIFT instead of HEARTH | 40, 9000, 4 |
+| Ice age, small glacier | 0, 0, 6 |
+| Ice age, wide glacier | 30, 3000, 6 |
+| Hot, with towns, cities, metropolises and future cities at once | 30, 24000, 4 |
+| Cold, with metropolises under snow | 30, 24000, 6 |
+| Deep canyons with rivers in them, on DRIFT instead of HEARTH | 20, 9000, 4 |
 
 Scenes shift whenever a rule changes. Mega-cities and open portals have no ready scene: they come after about 35 planet
 minutes of real play.
@@ -142,8 +143,8 @@ minutes of real play.
 - [ ] Every scene above looked at from close by, from the usual height and from as far out as it goes, and on the
       large map (`m`).
 - [ ] The path, both kinds of sign and all the pairs under "A new palette" can be told apart, also in shades of grey.
-- [ ] The head and the ice behind it stay still while the glacier moves.
-- [ ] 60 frames a second with `width` 100.
+- [ ] The head and wings are brighter than the ice they leave behind, and that keeps its height and lies still.
+- [ ] 60 frames a second with `level` 50.
 - [ ] The menu and both end screens looked at.
 
 The save prefix in `save.ts` stays as it is: replays depend on the rules, which a skin does not touch.

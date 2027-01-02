@@ -316,13 +316,11 @@ impl Life {
         }
     }
 
-    /// The head of a glacier eats the herds within `reach` of a place. Returns how many.
-    pub fn hunt(&mut self, planet: &Planet, at: glam::Vec3, reach: f32) -> usize {
+    /// Drives off the herds that a glacier has reached. Returns how many it ate.
+    pub fn hunt(&mut self, reached: impl Fn(u32) -> bool) -> usize {
         let before = self.people.herds.len();
-        let centres = &planet.tiles.centres;
-        let herds = &mut self.people.herds;
-        herds.retain(|herd| centres[herd.tile as usize].distance(at) > reach);
-        before - herds.len()
+        self.people.herds.retain(|herd| !reached(herd.tile));
+        before - self.people.herds.len()
     }
 }
 
@@ -400,7 +398,6 @@ mod tests {
     use super::*;
     use crate::MINUTES_PER_TURN as TURN;
     use crate::life::BARE;
-    use crate::pack::Frost;
 
     #[test]
     fn a_town_grows_through_every_stage_joins_others_and_falls_to_ice() {
@@ -452,7 +449,7 @@ mod tests {
         let before = life.people.towns[0].people;
         for &tile in &tiles.within(place, 9.0 * TILE_WIDTH) {
             if tiles.centres[tile].y > place.y + TILE_WIDTH {
-                planet.ice[tile] = Frost::new(9, 1);
+                planet.freeze(9, tile);
                 life.kill(tile);
             }
         }

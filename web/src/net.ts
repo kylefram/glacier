@@ -29,32 +29,52 @@ const me = SERVER ? token() : new Uint8Array(16);
 
 export interface Line {
   send(order: number): void;
+  /** Tells everyone what the player is called. */
+  introduce(name: string): void;
   close(): void;
 }
 
-/** Calls the server until it answers with a planet. `lost` tells when the connection breaks after that. */
-export async function dial(world: string, wanted: () => boolean, lost: () => void): Promise<[Game, Line] | undefined> {
+/** Asks the server about each planet: a line with its name and the age of its sun, and one for each glacier
+ * with a tab, if anyone has been there. After the age stands "home" if the player's glacier is there. */
+export function askAround(): Promise<string> {
+  return new Promise((resolve) => {
+    const socket = new WebSocket(SERVER!);
+    socket.binaryType = "arraybuffer";
+    socket.onopen = () => socket.send(Game.hello(me, "")! as BufferSource);
+    socket.onmessage = ({ data }) => typeof data === "string" && resolve(data);
+    socket.onclose = () => resolve(""); // nobody knows
+  });
+}
+
+/** Calls the server until it answers with a planet, or null if the player may not go there. `lost` tells when the connection breaks after that,
+ * and `told` what share of the time that the planet missed has been played. */
+export async function dial(world: string, wanted: () => boolean, lost: () => void, told: (share: number) => void): Promise<[Game, Line] | null | undefined> {
   while (wanted()) {
-    const answer = await call(world, lost);
-    if (answer) return answer;
+    const answer = await call(world, wanted, lost, told);
+    if (answer !== undefined) return answer;
     await new Promise((resolve) => setTimeout(resolve, 2000));
   }
 }
 
-function call(world: string, lost: () => void): Promise<[Game, Line] | undefined> {
+function call(world: string, wanted: () => boolean, lost: () => void, told: (share: number) => void): Promise<[Game, Line] | null | undefined> {
   return new Promise((resolve) => {
     const socket = new WebSocket(SERVER!);
     socket.binaryType = "arraybuffer";
     let game: Game | undefined;
     let over = false;
+    const say = (bytes: Uint8Array) => socket.readyState === WebSocket.OPEN && socket.send(bytes as BufferSource);
     const line: Line = {
-      send: (order) => socket.readyState === WebSocket.OPEN && socket.send(Game.pack(order) as BufferSource),
+      send: (order) => say(Game.pack(order)),
+      introduce: (name) => say(Game.introduce(name)),
       close: () => ((over = true), socket.close()),
     };
     socket.onopen = () => socket.send(Game.hello(me, world)! as BufferSource);
     socket.onmessage = ({ data }) => {
-      const bytes = new Uint8Array(data);
       if (over) return;
+      if (!game && !wanted()) return line.close(); // another planet was chosen meanwhile
+      if (data === "no") return resolve(null), line.close();
+      if (typeof data === "string") return told(Number(data) / 100);
+      const bytes = new Uint8Array(data);
       if (game) return game.receive(bytes);
       game = Game.join(bytes);
       if (game) return resolve([game, line]);

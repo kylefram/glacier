@@ -23,7 +23,7 @@ struct Story {
     lasted: f32,
     share: f32,
     end: &'static str,
-    /// When it first gained, was 2, 5, 10, 20 and 30 wide.
+    /// When it first gained, and reached size 1, 2, 5, 10 and 15.
     wide: [Option<f32>; 6],
     /// When there was first a river, a sea of 300 hexagons, 100 of forest, a herd, a town, a road, a
     /// city, a metropolis, a city of the future, a range, a mega-city, and an open portal.
@@ -40,7 +40,7 @@ struct Story {
     /// Ticks that took more than 8 ms, for each 1000.
     slow: f32,
     slowest_click: f32,
-    /// Times it cut off its own tail.
+    /// Hexagons lost to larger ones.
     cuts: f32,
     /// Hexagons of basalt at the end, and rivals: the widest, and how many were gone, on average.
     basalt: f32,
@@ -78,23 +78,13 @@ fn play(seed: u32, player: Player, most: f32, log: bool) -> Story {
         story.slowest = story.slowest.max(took);
         story.slow += (took > 8.0) as u8 as f32;
         ticks += 1;
-        let cut = |event: &Event| match *event {
-            Event::Cut { slot: 0, mass } => Some(mass),
+        let hit = |event: &Event| match *event {
+            Event::Hit {
+                slot: 0, hexagons, ..
+            } => Some(hexagons),
             _ => None,
         };
-        let cut: f32 = game.events.iter().filter_map(cut).sum();
-        story.cuts += (cut > 0.0) as u8 as f32;
-        if log && cut > 0.0 {
-            let g = game.me();
-            println!(
-                "CUT at {:.1} min, {} wide, {:.0} hexagons left, {:.0} mass lost, path {}",
-                game.minute(),
-                g.widths(),
-                g.length() / TILE_WIDTH,
-                cut,
-                game.me().course.len()
-            );
-        }
+        story.cuts += game.events.iter().filter_map(hit).sum::<usize>() as f32;
         let (now, g) = (game.minute(), game.me());
         if g.mass > before {
             fed = now;
@@ -111,8 +101,8 @@ fn play(seed: u32, player: Player, most: f32, log: bool) -> Story {
         if !burning {
             story.still = story.still.max(now - moved);
         }
-        for (reached, w) in story.wide[1..].iter_mut().zip([2, 5, 10, 20, 30]) {
-            if g.widths() >= w {
+        for (reached, w) in story.wide[1..].iter_mut().zip([1, 2, 5, 10, 15]) {
+            if g.level() >= w {
                 reached.get_or_insert(now);
             }
         }
@@ -120,7 +110,7 @@ fn play(seed: u32, player: Player, most: f32, log: bool) -> Story {
         let phase = &mut story.phases[phase];
         phase[0] += 1.0;
         phase[1] += g.speed / TILE_WIDTH * sim::DT / REAL_SECONDS_PER_TICK;
-        phase[2] += g.widths() as f32;
+        phase[2] += g.level() as f32;
         phase[3] += (g.mass > before) as u8 as f32;
         if ticks.is_multiple_of(150) {
             let there = [
@@ -143,7 +133,7 @@ fn play(seed: u32, player: Player, most: f32, log: bool) -> Story {
                 }
             }
             let rivals = &game.glaciers[1..];
-            let widest = rivals.iter().map(|g| g.widths()).max().unwrap_or(0);
+            let widest = rivals.iter().map(|g| g.level()).max().unwrap_or(0);
             story.widest = story.widest.max(widest as f32);
             let gone = rivals.iter().filter(|g| g.has_melted()).count() as f32;
             story.gone += (gone - story.gone) * 150.0 / ticks as f32;
@@ -153,12 +143,11 @@ fn play(seed: u32, player: Player, most: f32, log: bool) -> Story {
             story.alive = story.alive.max(alive as f32);
             if log && ticks.is_multiple_of(750) {
                 println!(
-                    "{now:5.1} heat {:.2} | {:2} wide {:6.0} mass, latitude {:.2}, {:4.0} long, {:.2} hex/s | sea {:6} vapour {:6.0} | life {:?}",
+                    "{now:5.1} heat {:.2} | size {:2} {:6.0} mass, latitude {:.2}, {:.2} hex/s | sea {:6} vapour {:6.0} | life {:?}",
                     game.climate.heat,
-                    g.widths(),
+                    g.level(),
                     g.mass,
                     g.pos.y,
-                    g.length() / TILE_WIDTH,
                     g.speed / TILE_WIDTH / 2.4,
                     game.planet.count_sea(),
                     game.planet.vapour,
@@ -249,7 +238,7 @@ fn main() {
             melted.len()
         );
         println!(
-            "   first gain {}, 2 wide {}, 5 wide {}, 10 wide {}, 20 wide {}, 30 wide {}",
+            "   first gain {}, size 1 {}, 2 {}, 5 {}, 10 {}, 15 {}",
             when(&|s| s.wide[0]),
             when(&|s| s.wide[1]),
             when(&|s| s.wide[2]),
@@ -274,7 +263,7 @@ fn main() {
             when(&|s| s.seen[11]),
         );
         println!(
-            "   longest without food {:.1} min, standing still {:.1} | most sea {:.0}, most alive {:.0} | slowest tick {:.0} ms, {:.1} in 1000 over 8 ms | {:.0} tails cut, slowest click {:.0} ms",
+            "   longest without food {:.1} min, standing still {:.1} | most sea {:.0}, most alive {:.0} | slowest tick {:.0} ms, {:.1} in 1000 over 8 ms | {:.0} hexagons lost, slowest click {:.0} ms",
             mid(&|s| s.dull),
             mid(&|s| s.still),
             mid(&|s| s.sea),
@@ -285,7 +274,7 @@ fn main() {
             mid(&|s| s.slowest_click),
         );
         println!(
-            "   basalt {:.0} hexagons | widest rival {:.0}, {:.1} of them gone on average",
+            "   basalt {:.0} hexagons | largest rival {:.0}, {:.1} of them gone on average",
             mid(&|s| s.basalt),
             mid(&|s| s.widest),
             mid(&|s| s.gone),
@@ -294,7 +283,7 @@ fn main() {
             let sum = |k: usize| told.iter().map(|s| s.phases[i][k]).sum::<f32>();
             let ticks = sum(0).max(1.0);
             println!(
-                "   from {from:2.0} min: {:.2} hexagons/s, {:.1} wide, feeding {:.0}% of ticks",
+                "   from {from:2.0} min: {:.2} hexagons/s, size {:.1}, feeding {:.0}% of ticks",
                 sum(1) / ticks,
                 sum(2) / ticks,
                 300.0 * sum(3) / ticks,

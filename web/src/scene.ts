@@ -13,6 +13,10 @@ import { Sky } from "./sky";
 
 const { smoothstep } = THREE.MathUtils;
 const GLOBE_AT = number("view", "GLOBE_AT");
+/** How far a size is toward seeing the globe, from 0 to 1. Squared, so that most of it comes late. */
+const grownTo = (level: number) => THREE.MathUtils.clamp(level / GLOBE_AT, 0, 1) ** 2;
+/** How far to the side each hexagon of a wing reaches, in hexagons. */
+const ASIDE = 0.87;
 /** Width of the hexagons that all distances here were tuned for, in planet radii. */
 const TUNED_WIDTH = 0.029;
 /** The planet looks this many tuned hexagons in radius from the glacier. */
@@ -20,7 +24,7 @@ const APPARENT_RADIUS = 20;
 /** The furthest view of large glaciers and of the smallest ones, as multiples of the usual one. */
 const FURTHEST = 6;
 const OUT_SMALL = 3;
-/** Share of the way to the furthest view that it drifts out for each width gained. */
+/** Share of the way to the furthest view that it drifts out for each size gained. */
 const DRIFTS_OUT = 0.15;
 const MAP_ZOOM = 10;
 /** How far ahead of the head it looks, in tuned hexagons, and how quickly it turns after it, per second. */
@@ -42,7 +46,6 @@ export class PlanetScene {
   private scene = new THREE.Scene();
   private camera = new THREE.PerspectiveCamera(70, 1, 0.01, 60);
   private ground: Ground;
-  /** For tails that were cut off, the longest ones. */
   private ice: IceField;
   private inSight: Rival[] = [];
   private people: People;
@@ -55,12 +58,16 @@ export class PlanetScene {
   private scale: number;
   /** Relative to the closest view, which backs away as the glacier widens. */
   private zoom = 1;
-  /** How wide the glacier was, and whether the view is drifting out because it has grown. */
-  private wide = Infinity;
+  /** How big the glacier was, and whether the view is drifting out because it has grown. */
+  private level = Infinity;
+  /** Whether it saw the whole globe a moment ago, thanks to a meteorite. */
+  private saw = false;
   private drifting = false;
   private zoomNow = 1;
   private closest = 0;
+  /** Half the distance between the tips of its wings, and its size, both following slowly. */
   private size = 0;
+  private grown = 0;
   /** Drawn height of the ground in view. */
   private lift = 0;
   /** How much higher the camera stands to see over hills near it. */
@@ -86,15 +93,13 @@ export class PlanetScene {
     private game: Game,
     private board: Board,
     select: (tile: number) => void,
-    sunlight: string,
   ) {
-    this.sky.sunlight = sunlight;
     this.marks = marks.getContext("2d")!;
     this.tileWidth = game.tile_width;
     this.scale = this.tileWidth / TUNED_WIDTH;
     landUniforms.tileWidth.value = this.tileWidth;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.35;
+    renderer.toneMappingExposure = 1.1;
     this.ground = new Ground(board);
     this.ice = new IceField(game, this.tileWidth, this.surface);
     this.people = new People(game, this.tileWidth, this.surface);
@@ -175,11 +180,12 @@ export class PlanetScene {
     this.strikes.push({ at, radius: radius * this.tileWidth, age: 0 });
   }
 
-  /** How far out the view goes: the wider the glacier, the more it sees, up to the whole globe. Once it is gone nothing is hidden. */
+  /** How far out the view goes: the wider the glacier, the more it sees, up to the whole globe. Some meteorites show that
+   * for a while, and once it is gone nothing is hidden. */
   private furthest() {
-    const grown = this.game.is_over ? 1 : Math.min((this.game.widths - 1) / (GLOBE_AT - 1), 1);
+    const grown = this.game.is_over || this.game.sight ? 1 : grownTo(this.game.level);
     const globe = FURTHEST / this.closest;
-    return Math.min(Math.max(OUT_SMALL ** (1 - grown) * globe ** grown, this.map ? MAP_ZOOM : 0), globe);
+    return Math.min(OUT_SMALL, globe) ** (1 - grown) * globe ** grown;
   }
 
   /** Switches between the map and the view behind the glacier. */
@@ -206,8 +212,9 @@ export class PlanetScene {
 
   render(pos: THREE.Vector3, heading: THREE.Vector3, seconds: number) {
     // A glacier that shrinks sees less again.
-    if (this.game.widths > this.wide) this.drifting = true;
-    this.wide = this.game.widths;
+    const sees = this.game.sight > 0;
+    if (this.game.level > this.level || (sees && !this.saw)) this.drifting = true;
+    [this.level, this.saw] = [this.game.level, sees];
     if (this.drifting && !this.map) this.zoom += (this.furthest() - this.zoom) * (1 - Math.exp(-DRIFTS_OUT * seconds));
     this.zoom = Math.min(this.zoom, this.furthest());
     this.zoomNow += (this.zoom - this.zoomNow) * (1 - Math.exp(-6 * seconds));
@@ -219,7 +226,7 @@ export class PlanetScene {
     }
     // Facing where the path leads, not each bend on the way there.
     const { path } = this.board;
-    const ahead = path[Math.min(Math.round(LOOKS_AHEAD + this.game.widths), path.length) - 1];
+    const ahead = path[Math.min(Math.round(LOOKS_AHEAD + this.game.level), path.length) - 1];
     const toward = path.length > 2 ? this.board.centre(ahead).sub(pos).projectOnPlane(pos).normalize() : heading;
     this.travel.projectOnPlane(pos).normalize();
     // Turning by an angle stays steady even when the path leads straight back.
@@ -229,13 +236,13 @@ export class PlanetScene {
     // Carried straight across the planet to the point in view.
     this.forward.copy(this.travel).applyQuaternion(new THREE.Quaternion().setFromUnitVectors(pos, this.focus))
       .projectOnPlane(this.focus).normalize();
-    // Grow and shrink smoothly as the glacier gains or loses a width.
+    // Grow and shrink smoothly as the glacier gains or loses a hexagon.
     const settle = this.size ? 1 - Math.exp(-3 * seconds) : 1;
-    const { widths } = this.game;
-    // The rules count whole widths, but every meal shows.
-    const size = 0.5 * (widths + this.game.growth) * this.tileWidth;
-    this.size += (size - this.size) * settle;
-    this.closest += ((this.scale / 3) * (1 + 0.35 * widths) - this.closest) * settle;
+    // The rules count whole hexagons, but every meal shows.
+    this.grown += (this.game.level + this.game.growth - this.grown) * settle;
+    this.size = (this.grown + 0.5) * ASIDE * this.tileWidth;
+    const across = (2 * this.size) / this.tileWidth;
+    this.closest += ((this.scale / 3) * (1.05 + 0.35 * across) - this.closest) * settle;
     const { focus, forward } = this;
     const far = Math.min(this.zoomNow * this.closest, FURTHEST);
     // Past a certain height the land curls back into the true globe.
@@ -249,12 +256,13 @@ export class PlanetScene {
     landUniforms.contours.value = this.mapNow;
     const climate = readClimate(this.game);
     const rocks = readMeteorites(this.game);
-    this.boulders.place(new Float32Array(rocks.flatMap(({ pos }) => pos.toArray())), this.surface, (i) => 1.2 + 0.12 * rocks[i].radius, false, (i) => linear(new THREE.Color(rocks[i].color)));
+    this.boulders.place(new Float32Array(rocks.flatMap(({ pos }) => pos.toArray())), this.surface, (i) => 1.55 + 0.18 * rocks[i].radius, false, (i) => linear(new THREE.Color(rocks[i].color)));
     this.people.update(focus, 2.6 * far, seconds);
     this.stones.place(new Float32Array(this.board.peaks.flatMap((tile) => this.board.centre(tile).toArray())), this.surface);
 
     this.portals.place(new Float32Array([...this.game.portals()].flatMap((tile) => this.board.centre(tile).toArray())), this.surface, () => 4);
 
+    this.ground.cut();
     this.ground.paint();
     this.ice.update(focus, 3 * far, performance.now() / 1000, seconds);
 
@@ -267,7 +275,7 @@ export class PlanetScene {
     this.lift += (ground - this.lift) * settle;
     // A small glacier is in the thick of it, low over the ice and with a wide view. A large one looks down on the land to
     // plan. From close by the view is always low, and the globe is seen from above.
-    const grown = THREE.MathUtils.clamp((2 * this.size / this.tileWidth - 1) / (GLOBE_AT - 1), 0, 1);
+    const grown = grownTo(this.grown);
     const [usual, spans] = [LOW, ANGLE].map(([small, large]) => small + (large - small) * grown);
     this.camera.fov = spans * behind + 70 * this.mapNow;
     const low = (usual + (1 - usual) * (1 - smoothstep(this.zoomNow, NEAREST, 1.2))) * behind * (1 - globe);
@@ -288,6 +296,7 @@ export class PlanetScene {
     const most = 0.35 * this.camera.fov * THREE.MathUtils.DEG2RAD;
     aim.lerp(head, 1 - Math.min(1, most / (head.angleTo(aim) || 1)));
     this.camera.lookAt(aim.add(eye));
+    this.sky.age = this.game.age;
     this.sky.light(climate, focus, this.camera.position, far, globe);
     bendUniforms.hazeDensity.value *= behind;
 
@@ -357,7 +366,7 @@ export class PlanetScene {
 
     // Without a path, a ring beats on the best place to click.
     if (planned < 2 && !this.game.is_over) {
-      const goal = pos.clone().sub(new THREE.Vector3().fromArray(this.game.shoulder())).setLength(5 * tileWidth).add(pos).normalize();
+      const goal = new THREE.Vector3().fromArray(this.game.heading()).setLength(5 * tileWidth).add(pos).normalize();
       const at = place(goal, this.surface(new Float32Array(goal.toArray()))[0]);
       if (at) {
         const beat = (performance.now() / 1200) % 1;
@@ -368,6 +377,7 @@ export class PlanetScene {
         ctx.lineWidth = 5;
         ctx.strokeStyle = text("view", "PATH");
         ctx.stroke();
+        ctx.globalAlpha = 1;
       }
     }
 
@@ -385,9 +395,9 @@ export class PlanetScene {
       ctx.fillText(sign, at.x, y);
     }
 
-    // Over each rival its width, in a red spike if it is stronger or a green dish if it is weaker.
+    // Over each rival its size, in a red spike if it is stronger or a green dish if it is weaker.
     for (const rival of this.inSight) {
-      const { pos: spot, widths, threat } = rival;
+      const { pos: spot, level, threat } = rival;
       const at = place(spot, this.surface(new Float32Array(spot.toArray()))[0]);
       if (!at || at.clear < 0.1) continue;
       const y = at.y - 34 - at.scale * tileWidth;
@@ -402,7 +412,11 @@ export class PlanetScene {
       ctx.fill();
       ctx.font = "bold 14px system-ui, sans-serif";
       ctx.fillStyle = "#1d2433";
-      ctx.fillText(String(widths), at.x, y + 4 * threat);
+      ctx.fillText(String(level), at.x, y + 4 * threat);
+      const name = this.game.name_of(rival.index);
+      ctx.strokeText(name, at.x, y - 34);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(name, at.x, y - 34);
     }
 
     for (const { at: spot, text: sign, color, age } of this.floats) {

@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 pub struct Hello {
     /// Chosen at random by the player's browser, which is known by it from then on. A secret.
     pub token: [u8; 16],
+    /// Empty to only ask who is where: the server then answers with a text instead, in which each planet has
+    /// a line with its name, a space and its `Game::age`, and then its `Game::roster`, and hangs up.
     pub world: String,
 }
 

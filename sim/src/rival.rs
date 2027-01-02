@@ -3,15 +3,36 @@
 
 use crate::pack::exact::{asin, sin_cos};
 use crate::params::food::{FRESH_SNOW, ICE, LIFE};
-use crate::params::game::{OVERPOWERS, YOUNG};
+use crate::params::game::YOUNG;
 use crate::params::rival::*;
 use crate::planet::Cover;
 use crate::tiles::TILE_WIDTH;
 use crate::{Game, Rng};
 use glam::Vec3;
 
+/// Three for each of the most rivals that a planet has, so that no two there share one.
+#[rustfmt::skip]
+const NAMES: [&str; 3 * 24] = [
+    "Maya", "Finn", "Olive", "Theo", "Ruby", "Oscar", "Nora", "Felix", "Ivy", "Leo", "Hazel", "Max",
+    "Luna", "Otto", "Willa", "Jasper", "Piper", "Hugo", "Clara", "Milo", "Stella", "Arlo", "Daisy",
+    "Gus", "Cleo", "Rufus", "Mabel", "Ziggy", "Poppy", "Boris", "Greta", "Axel", "Juno", "Bruno",
+    "Elsie", "Rex", "Nala", "Kit", "Freya", "Sven", "Astrid", "Bjorn", "Ingrid", "Lars", "Sigrid",
+    "Olaf", "Tundra", "Frosty", "Yeti", "Mammoth", "Glacius", "Icicle", "Snowball", "Blizzard",
+    "Avalanche", "Pebble", "Boulder", "Chilly", "Slush", "Drifter", "Nimbus", "Comet", "Bandit",
+    "Pickles", "Waffles", "Biscuit", "Noodle", "Turbo", "Tank", "Ghost", "Shadow", "Rocket",
+];
+
+/// The name of the rival in a slot, one of three as the turn has it.
+pub fn name(slot: usize, turn: usize) -> &'static str {
+    NAMES[(slot + 24 * (turn % 3)) % NAMES.len()]
+}
+
 /// Weight of staying away from stronger glaciers, against the food on each hexagon.
 const FEAR: f32 = 0.5;
+/// They notice prey from afar but danger only from this share of that, or nobody would ever be caught.
+const ALERT: f32 = 0.35;
+/// How much heavier it wants to be than its prey, as a share.
+const SURE: f32 = 0.3;
 
 /// Mass on a hexagon.
 fn food(game: &Game, tile: usize) -> f32 {
@@ -53,19 +74,22 @@ pub fn choose(game: &Game, me: usize, aggression: f32, rng: &mut Rng) -> usize {
     let hot_now = game.climate.heat > 0.35 + 0.1 * hot && heat > 0.35;
     let retreat = home > 0.0 && (hot_soon || hot_now);
 
-    let mut fear = Vec3::ZERO;
+    let (mut fear, mut danger) = (Vec3::ZERO, f32::MAX);
     let mut prey = (hot * WARY * TILE_WIDTH, None);
     for (i, other) in game.glaciers.iter().enumerate() {
         let away = other.pos.distance(g.pos);
         if i == me || other.has_melted() || away > hot.max(1.0) * WARY * TILE_WIDTH {
             continue;
         }
-        if other.mass > g.mass * OVERPOWERS {
-            let near = (1.0 - away / (WARY * TILE_WIDTH)).max(0.0);
+        if other.mass > g.mass {
+            let near = (1.0 - away / (ALERT * WARY * TILE_WIDTH)).max(0.0);
+            if near > 0.0 {
+                danger = danger.min(away);
+            }
             fear += (g.pos - other.pos) / away * near * cool;
         } else if game.minute() > YOUNG
-            && g.widths() as f32 >= HUNTS_AT * cool
-            && g.mass > other.mass * (1.0 + (OVERPOWERS - 1.0) * cool)
+            && g.level() as f32 >= HUNTS_AT * cool
+            && g.mass > other.mass * (1.0 + SURE * cool)
             && away < prey.0
         {
             prey = (away, Some(other));
@@ -73,7 +97,7 @@ pub fn choose(game: &Game, me: usize, aggression: f32, rng: &mut Rng) -> usize {
     }
     if let (away, Some(prey)) = prey
         && !retreat
-        && fear == Vec3::ZERO
+        && away < danger
     {
         // Where it will be, to cut across its way.
         let ahead = tiles.at((prey.pos + prey.heading * 0.6 * away).normalize());
@@ -90,7 +114,7 @@ pub fn choose(game: &Game, me: usize, aggression: f32, rng: &mut Rng) -> usize {
         && away < 0.65 * hot * WARY * TILE_WIDTH
         && game.minute() > YOUNG
         && !retreat
-        && fear == Vec3::ZERO
+        && away < danger
         && !tiles.is_peak(rock)
     {
         return rock;
@@ -103,7 +127,7 @@ pub fn choose(game: &Game, me: usize, aggression: f32, rng: &mut Rng) -> usize {
         let angle = (i as f32 + rng.unit()) / 20.0 * std::f32::consts::TAU;
         let (sin, cos) = sin_cos(angle);
         let way = east * cos + north * sin;
-        // Behind lies its own body.
+        // Its wings would have to swing right round, over ice it left itself.
         if way.dot(g.heading) < -0.5 {
             continue;
         }

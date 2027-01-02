@@ -7,8 +7,10 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
 pub struct Sun {
-    /// When it has burnt the planet.
+    /// When it burns the planet, on the clock of the planet.
     pub life: f32,
+    /// How long it had shone before the planet formed.
+    spent: f32,
     /// The turning points in order, as (minute, heat).
     turns: Vec<(f32, f32)>,
 }
@@ -39,10 +41,12 @@ pub fn turns(minutes: f32) -> u16 {
 impl Sun {
     pub fn new(rng: &mut Rng, world: &World) -> Self {
         let [coldest, cold, mild, warm, hot, hottest] = HEATS;
-        let life = LIFE * world.life * rng.between(0.95, 1.05);
+        let life = LIFE * world.life;
+        // Light thins out with the square of the distance, and warmth goes with its fourth root.
+        let near = world.heat / world.short_axis.sqrt();
         let lit = |heat: f32| {
             let middle = 0.5 * (mild + warm);
-            (middle + (heat - middle) * world.swings + world.warmth).clamp(0.0, 0.95)
+            (middle * near + (heat - middle) * world.ellipse).clamp(0.0, 0.95)
         };
         let first = lit(rng.between(coldest, cold));
         let mut turns = vec![(0.0, first), (COLD_START, first)];
@@ -63,13 +67,38 @@ impl Sun {
             hot_next = if is_mild { rng.unit() < 0.5 } else { !hot_next };
             is_mild = !is_mild && rng.unit() < MILD_CHANCE;
         }
-        Self { life, turns }
+        Self {
+            life,
+            spent: 0.0,
+            turns,
+        }
+    }
+
+    /// Makes it one that has shone for this many minutes already. The weather stays the same until it ends.
+    pub fn join(&mut self, spent: f32) {
+        self.spent = spent.clamp(0.0, self.life);
+        self.life -= self.spent;
+    }
+
+    /// How long it has shone.
+    pub fn shone(&self, minute: f32) -> f32 {
+        self.spent + minute
+    }
+
+    /// How much of its life is over, from 0 to 1.
+    pub fn age(&self, minute: f32) -> f32 {
+        (self.shone(minute) / self.shone(self.life)).min(1.0)
+    }
+
+    /// When it begins to swell.
+    fn swells(&self) -> f32 {
+        self.life - (1.0 - SWELLING) * self.shone(self.life)
     }
 
     pub fn climate(&self, minute: f32) -> Climate {
         let [from, to] = self.around(minute);
         let heat = from.1 + (to.1 - from.1) * ease(from.0, to.0, minute);
-        let swelling = ease(SWELLING * self.life, self.life, minute);
+        let swelling = ease(self.swells(), self.life, minute);
         Climate {
             minute,
             heat: heat + (1.0 - heat) * swelling,
@@ -79,7 +108,7 @@ impl Sun {
 
     /// Where the heat is going: the next turning point, as (minutes until then, heat).
     pub fn forecast(&self, minute: f32) -> (f32, f32) {
-        if minute > SWELLING * self.life {
+        if minute > self.swells() {
             return (self.life - minute, 1.0);
         }
         let [_, to] = self.around(minute);
@@ -135,6 +164,50 @@ mod tests {
         }
         println!("{icy} cold, {mild} mild and {hot} hot turning points");
         assert!(icy > 800 && hot > 600 && mild > 800);
+    }
+
+    #[test]
+    fn near_planets_are_hot_and_long_orbits_have_hard_seasons() {
+        // The mean heat, and how far it is from the coldest to the hottest turning point.
+        let of = |heat: f32, ellipse: f32, short_axis: f32| {
+            let world = World {
+                heat,
+                ellipse,
+                short_axis,
+                ..World::default()
+            };
+            let sun = Sun::new(&mut Rng::new(3), &world);
+            let heats = || sun.turns.iter().map(|turn| turn.1);
+            let mean = heats().sum::<f32>() / sun.turns.len() as f32;
+            let span = heats().fold(0.0, f32::max) - heats().fold(1.0, f32::min);
+            (mean, span)
+        };
+        let normal = of(1.0, 1.0, 1.0);
+        assert!(of(1.0, 1.0, 0.8).0 > normal.0 + 0.03 && of(1.0, 1.0, 1.2).0 < normal.0 - 0.03);
+        assert!(of(1.1, 1.0, 1.0).0 > normal.0 + 0.03, "a hotter sun");
+        assert!(of(1.0, 1.15, 1.0).1 > 1.1 * normal.1);
+    }
+
+    #[test]
+    fn planets_that_share_a_sun_end_together() {
+        let sun = |spent| {
+            let mut sun = Sun::new(&mut Rng::new(3), &World::default());
+            sun.join(spent);
+            sun
+        };
+        let (first, late) = (sun(0.0), sun(150.0));
+        assert_eq!(late.life + 150.0, first.life);
+        for minute in [150.0, 170.0, 197.0, 199.0, 200.0] {
+            let [a, b] = [first.climate(minute), late.climate(minute - 150.0)];
+            assert!((a.swelling - b.swelling).abs() < 1e-3);
+            assert!((first.age(minute) - late.age(minute - 150.0)).abs() < 1e-4);
+        }
+        assert_eq!(
+            first.climate(20.0).heat,
+            late.climate(20.0).heat,
+            "the same weather"
+        );
+        assert!(late.climate(late.life).heat > 0.99);
     }
 
     #[test]

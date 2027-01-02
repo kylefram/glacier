@@ -106,19 +106,37 @@ void locate(vec3 dir) {
 float blendedHeight() { return dot(share, vec3(near[0].a, near[1].a, near[2].a)); }
 `;
 
+/** The sides of a cube, each as the directions its x, its y and its middle point in. */
+export const CUBE = [
+  [[0, 1, 0], [0, 0, 1], [1, 0, 0]], [[0, 0, 1], [0, 1, 0], [-1, 0, 0]],
+  [[0, 0, 1], [1, 0, 0], [0, 1, 0]], [[1, 0, 0], [0, 0, 1], [0, -1, 0]],
+  [[1, 0, 0], [0, 1, 0], [0, 0, 1]], [[0, 1, 0], [1, 0, 0], [0, 0, -1]],
+];
+/** Squares along each edge of a patch of ground. An even number. */
+export const PATCH = 12;
+/** How many times its own length a patch has to be from the view, or it is split. Below 3.6 there would be cracks. */
+export const REACH = 4;
+
 const LAND_VERTEX = /* glsl */ `
 uniform float viewScale;
 varying vec3 vDir;
 ${LOCATE}
 float spacing;
-/** Turns a point of the disc into a direction: evenly spaced near the view, then ever wider. */
-vec3 wrap(vec3 disc) {
-  float scale = 0.3 * viewScale, grow = log(3.14159 / scale + 1.0);
-  float angle = scale * (exp(disc.z * grow) - 1.0);
-  spacing = (angle + scale) * 0.025;
-  vec3 a = normalize(cross(bendAt, abs(bendAt.y) < 0.9 ? vec3(0, 1, 0) : vec3(1, 0, 0)));
-  vec3 b = cross(bendAt, a);
-  return normalize(bendAt * cos(angle) + (a * disc.x + b * disc.y) * sin(angle));
+attribute vec4 patch_;
+const mat3 cube[6] = mat3[6](${CUBE.map((side) => `mat3(${side.flat().map((n) => n.toFixed(1)).join(", ")})`).join(", ")});
+vec3 onBall(vec2 at) { return normalize(cube[int(patch_.x + 0.5)] * vec3(tan(at * 0.7853981634), 1.0)); }
+/**
+ * Turns a corner of a patch into a direction. It is always the same one, except that every other corner slides onto the next
+ * as the view moves off. By the time a patch twice as large takes over, they have the same shape.
+ */
+vec3 wrap(vec2 corner) {
+  vec2 at = patch_.yz + corner * patch_.w / ${PATCH.toFixed(1)};
+  float away = length(vec2(length(onBall(at) - bendAt), 0.3 * viewScale));
+  spacing = away * 0.025;
+  float reach = ${(2 * REACH).toFixed(1)} * patch_.w * 0.7853981634;
+  // Toward the middle of the side, so that two sides that meet agree.
+  at -= smoothstep(0.7, 1.0, away / reach) * mod(corner, 2.0) * sign(at) * patch_.w / ${PATCH.toFixed(1)};
+  return onBall(at);
 }
 float heightAt(vec3 dir) { locate(normalize(dir)); return blendedHeight() * ${RELIEF}; }`;
 
@@ -167,7 +185,7 @@ export function landMaterial(): THREE.Material {
       common: `#include <common>\nvarying vec3 vUp;\nvarying float vHollow;\n${LAND_VERTEX}`,
       beginnormal_vertex: "vec3 objectNormal = vec3(0.0, 1.0, 0.0);", // replaced below
       begin_vertex: /* glsl */ `
-        vDir = wrap(position);
+        vDir = wrap(position.xy);
         // Slopes, from the height a little way off in two directions.
         vec3 east = normalize(cross(vDir, abs(vDir.y) < 0.9 ? vec3(0, 1, 0) : vec3(1, 0, 0)));
         vec3 north = cross(vDir, east);
@@ -224,21 +242,45 @@ export function landMaterial(): THREE.Material {
         // Neighbours differ a little, so that wide plains do not look flat.
         c *= 1.0 + (1.0 - wet) * 0.1 * (hash(vec3(float(own % 971), 1.0, 2.0)) - 0.5);
         if (isCover(here, ${cover("forest")})) c *= mix(1.0, 0.6 + 0.8 * noise(p * 7.0), close);
+        if (isCover(here, ${cover("forest")})) {
+          // Small conifer crowns, set in each hex's tangent plane and faded
+          // before they get fine enough to shimmer at a distance.
+          vec2 grove = vec2(p.x + p.z * 0.45, p.y - p.z * 0.25) * 2.2;
+          vec2 tree = fract(grove) - 0.5;
+          float halfWidth = (0.29 - tree.y) * 0.65 + 0.015;
+          float crown = (1.0 - smoothstep(halfWidth, halfWidth + 0.045, abs(tree.x)))
+                      * smoothstep(-0.33, -0.25, tree.y) * (1.0 - smoothstep(0.25, 0.34, tree.y));
+          float trunk = (1.0 - smoothstep(0.0, 0.035, abs(tree.x))) * smoothstep(-0.48, -0.39, tree.y)
+                      * (1.0 - smoothstep(-0.27, -0.18, tree.y));
+          float treeMask = max(crown, trunk) * close;
+          c = mix(c, c * vec3(0.28, 0.48, 0.36), treeMask * (0.78 + 0.22 * edgeNoise));
+        }
         if (isCover(here, ${cover("farm")})) {
           vec3 rows = own % 2 == 0 ? vec3(18.0, 0.0, 9.0) : vec3(0.0, 9.0, -18.0);
           c *= mix(1.0, 0.9 + 0.16 * sin(dot(p, rows)), close);
         }
         float steep = 1.0 - clamp(dot(normalize(vNormal), vUp), 0.0, 1.0);
         c *= 1.0 - 0.45 * smoothstep(0.02, 0.35, steep) * (1.0 - wet);
+        if (isCover(here, ${cover("rock")} ) || isCover(here, ${cover("stone")} ) || isCover(here, ${cover("basalt")})) {
+          c *= 1.0 - 0.28 * smoothstep(0.08, 0.62, steep);
+        }
+        if (wet > 0.0) {
+          float wave = 0.5 + 0.25 * sin(dot(p, vec3(1.7, -0.4, 0.9)) + time * 0.9)
+                             + 0.25 * sin(dot(p, vec3(-0.8, 1.3, 1.5)) * 1.25 - time * 0.65);
+          float crest = smoothstep(0.62, 0.9, wave) * close;
+          c = mix(c, c * 1.22 + vec3(0.035, 0.055, 0.07), crest * 0.7);
+        }
         // Hollows lie in shade and crests catch the light, as they would under an open sky.
         c *= clamp(1.0 - 1.2 * vHollow, 0.6, 1.3);
         c *= (1.0 - (wet > 0.0 ? 0.06 : 0.16) * line * (1.0 - contours)) * (1.0 - levelLine());
         diffuseColor.rgb = mix(c, ${rgb(light(PATH))}, here.b * 0.8);`,
       roughnessmap_fragment: "#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.45, wet);",
       normal_fragment_maps: /* glsl */ `
-        float waves = (noise(p * 5.0 + time * 0.5) + noise(p * 8.0 - time * 0.7)) * 0.0035 * tileWidth * close;
+        float waves = (sin(dot(p, vec3(1.7, -0.4, 0.9)) + time * 0.9)
+                     + sin(dot(p, vec3(-0.8, 1.3, 1.5)) * 1.25 - time * 0.65)) * 0.009 * tileWidth * close;
         // Young rock has flat faces and hard edges.
-        float young = isCover(here, ${cover("basalt")}) || isCover(here, ${cover("magma")}) ? 0.85 : 0.0;
+        float young = isCover(here, ${cover("basalt")}) || isCover(here, ${cover("magma")}) ||
+                      isCover(here, ${cover("rock")}) || isCover(here, ${cover("stone")}) ? 0.92 : 0.0;
         vec3 cut = normalize(mix(normal, normalize(cross(dFdx(vViewPosition), dFdy(vViewPosition))), young));
         normal = normalize(mix(cut, rough(vUp, waves), wet));`,
       emissivemap_fragment: `#include <emissivemap_fragment>

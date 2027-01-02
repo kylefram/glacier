@@ -6,7 +6,7 @@ import { Game, initSync } from "./pkg/sim.js";
 
 initSync({ module: readFileSync(new URL("./pkg/sim_bg.wasm", import.meta.url)) });
 // The same as World::default() and seed 5 in sim/examples/fingerprint.rs.
-const game = new Game(5, new Float32Array([1, 1, 1, 1, 1, 0, 1, 1, 0, 20, 0.5]), 1);
+const game = new Game(5, new Float32Array([1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 0, 20, 0.5]), 0, 0);
 const browser = [1, 2, 3, 4].map(() => {
   for (let i = 0; i < 7500; i++) game.tick();
   return game.fingerprint().toString(16).padStart(8, "0");

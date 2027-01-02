@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "wasm": "wasm-pack build ../sim --target web --out-dir ../web/pkg",
+    "wasm": "PATH=\"$HOME/.cargo/bin:$PATH\" wasm-pack build ../sim --target web --out-dir ../web/pkg",
     "check": "node check.mjs",
     "dev": "npm run wasm && vite",
     "build": "npm run wasm && tsc && vite build"

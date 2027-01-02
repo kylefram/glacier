@@ -13,21 +13,23 @@ export function readClimate(game: Game) {
 export type Climate = ReturnType<typeof readClimate>;
 
 const ROCKS = text("models", "METEORITES").split(" ");
+/** What each kind gives: width, speed and sight, as Gift in planet.rs has them. */
+export const GIFTS = ["⬢", "↯", "⤢"];
 /** The rocks that meteors left, from the flat list of Game.meteorites(). */
 export function readMeteorites(game: Game) {
   const list = game.meteorites();
   return Array.from({ length: list.length / 5 }, (_, i) => {
-    const speeds = list[i * 5 + 4] > 0;
-    return { pos: new Vector3().fromArray(list, i * 5), radius: list[i * 5 + 3], color: ROCKS[speeds ? 0 : 1], sign: speeds ? "↯" : "⬢" };
+    const gift = list[i * 5 + 4];
+    return { pos: new Vector3().fromArray(list, i * 5), radius: list[i * 5 + 3], color: ROCKS[[1, 0, 2][gift]], sign: GIFTS[gift] };
   });
 }
 
-/** The other glaciers that are alive. `threat` is 1 for one that would absorb the player, -1 for prey. */
+/** The other glaciers that are alive. `threat` is 1 for one that is larger than the player, -1 for prey. */
 export function readRivals(game: Game) {
   const list = game.rivals();
-  return Array.from({ length: list.length / 10 }, (_, i) => {
-    const [index, x, y, z, a, b, c, widths, size, threat] = list.subarray(i * 10);
-    return { index, pos: new Vector3(x, y, z), heading: new Vector3(a, b, c), widths, size, threat };
+  return Array.from({ length: list.length / 9 }, (_, i) => {
+    const [index, x, y, z, a, b, c, level, threat] = list.subarray(i * 9);
+    return { index, pos: new Vector3(x, y, z), heading: new Vector3(a, b, c), level, threat };
   });
 }
 export type Rival = ReturnType<typeof readRivals>[number];

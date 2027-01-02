@@ -17,9 +17,12 @@
     <canvas id="map" width="300" height="300" aria-hidden="true"></canvas>
   </button>
 
-  <div id="glacier" role="meter" aria-label="Width of your glacier, in hexagons"><i></i><b id="widths"></b></div>
+  <div id="glacier" role="meter" aria-label="Size of your glacier: hexagons on each wing"><i></i><b id="level"></b></div>
+
+  <b id="who"></b>
 
   <span id="boost" role="img" aria-label="Extra speed" hidden>↯</span>
+  <span id="sight" role="img" aria-label="You can zoom out to the whole planet" hidden>⤢</span>
 
   <div id="planet">
     <span id="sun" aria-hidden="true"></span>
@@ -30,9 +33,11 @@
 
   <div id="options">
     <button id="fast" class="round" type="button" aria-label="Extra fast, for developers" aria-pressed="false" hidden>»</button>
+    <button id="exit" class="round" type="button" aria-label="Give up your glacier and leave. Press twice." aria-pressed="false">✕</button>
   </div>
 
   <main id="menu" aria-label="Choose a planet"></main>
+  <input id="name" aria-label="Your name, which others see over your glacier" placeholder="✎" maxlength="16" autocomplete="nickname" spellcheck="false">
   <button id="stay" class="round" type="button" aria-label="Stay on this planet">✕</button>
 
   <progress id="loading" max="1" value="0" hidden aria-label="Catching up with your planet"></progress>

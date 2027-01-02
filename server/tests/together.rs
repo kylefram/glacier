@@ -24,8 +24,14 @@ fn connect(server: SocketAddr, world: &str, token: u8) -> WebSocket<TcpStream> {
 
 impl Player {
     fn join(server: SocketAddr, token: u8) -> Self {
-        let mut socket = connect(server, "SPARK", token);
-        let welcome = socket.read().unwrap().into_data();
+        let mut socket = connect(server, "HEARTH", token);
+        // Percentages come first, while the planet catches up.
+        let welcome = loop {
+            match socket.read().unwrap() {
+                Message::Binary(welcome) => break welcome,
+                other => assert!(other.to_text().unwrap().parse::<u32>().unwrap() <= 100),
+            }
+        };
         Self {
             socket,
             slot: welcome[0] as usize,
@@ -67,11 +73,13 @@ fn people_share_a_planet_leave_and_come_back() {
     std::fs::create_dir_all(&saves).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    let server = server::Server::new(listener, saves.clone()).unwrap();
+    let server = server::Server::new(listener, saves.clone(), 20.0).unwrap();
     std::thread::spawn(|| server.run());
 
     let mut one = Player::join(address, 1);
-    one.play_until(400);
+    // The sun had shone for 20 seconds before anyone came.
+    assert!(one.game.ticks() > 800);
+    one.play_until(one.game.ticks() + 400);
     let mut two = Player::join(address, 2);
     assert_ne!(one.slot, two.slot);
     // Everyone sees what each does.
@@ -79,15 +87,26 @@ fn people_share_a_planet_leave_and_come_back() {
     let ahead = (me.pos + me.heading * 0.6).normalize();
     let to = one.game.planet.tiles.at(ahead);
     one.give(Order::Select(to as u32));
-    // Nobody sets out while they still have a glacier, nor as wide as they like.
+    one.give(Order::Name(sim::name("Kit")));
+    // Nobody sets out while they still have a glacier, nor as big as they like.
     two.give(Order::SetOut(500));
     let until = two.game.ticks() + 900;
     let (print, bytes) = one.play_until(until);
     assert_eq!(print, two.play_until(until).0);
     assert!(two.game.glaciers[one.slot].course.len() > 3);
-    assert!(two.game.glaciers[two.slot].widths() < 5);
+    assert!(two.game.glaciers[two.slot].level() < 5);
+    assert_eq!(two.game.name(one.slot), "Kit");
     println!("{bytes} bytes for 7 seconds");
     assert!(bytes < 1000);
+
+    // Those who still choose a planet can ask who is where.
+    let rosters = connect(address, "", 9).read().unwrap();
+    let rosters = rosters.to_text().unwrap();
+    assert!(
+        rosters.contains("SPARK 0.0")
+            && rosters.contains("HEARTH 0.0")
+            && rosters.contains("Kit\t")
+    );
 
     // Whoever comes back finds their glacier where it is by now, and nobody else gets it.
     let slot = one.slot;
@@ -95,15 +114,20 @@ fn people_share_a_planet_leave_and_come_back() {
     let mut three = Player::join(address, 3);
     let mut one = Player::join(address, 1);
     assert!(one.slot == slot && three.slot != slot);
+    assert_eq!(
+        three.game.name(slot),
+        "Kit",
+        "also for those who come later"
+    );
 
-    // After leaving one can set out again, but only 1 wide.
+    // After leaving one can set out again, but only as a head.
     one.give(Order::Leave);
     one.play_until(one.game.ticks() + 200);
     assert!(one.game.is_over(slot));
     one.give(Order::SetOut(500));
     let until = one.game.ticks() + 200;
     one.play_until(until);
-    assert!(!one.game.is_over(slot) && one.game.glaciers[slot].widths() < 5);
+    assert!(!one.game.is_over(slot) && one.game.glaciers[slot].level() < 5);
 
     // Nonsense only closes the connection of whoever sends it.
     assert!(connect(address, "NOWHERE", 4).read().is_err());
