@@ -1,0 +1,128 @@
+section,name,type,value,meaning
+game,PACE,f32,5,"How many times faster than real time a planet runs, before its galaxy multiplies this. All planet minutes below pass this much faster."
+game,RIVALS,usize,12,How many glaciers the computer plays. Each world multiplies this.
+game,ARRIVALS,f32,0.008,"How likely new permafrost is to take the place of each rival that is gone, each cold turn. 0.008 is about 5 planet minutes."
+game,YOUNG,f32,12,"Planet minutes that a planet counts as young. Rifts and meteors are more frequent, and rivals leave each other alone."
+game,START,pair,0.3 0.75,"How far from a pole people and rivals set out at most, in planet radii."
+game,KEEPS,pair,0.75 0.25,"Share of its size that a glacier keeps through a portal, to a planet of the same galaxy and of another."
+tiles,TILES_PER_SIDE,usize,128,"Tiles along each side of a base triangle: 30 n² + 2 tiles, always 12 of them pentagons."
+galaxy,RED,text,#ff7a5c 1.6 0.9 1.25 1 0.6 0.8 0,"A calm red sun, where new glaciers begin. Its colour, then how long it lives, how hot it burns and how long the heat takes to swing, as multiples of the numbers under climate. Then how long the orbits of its planets are for their width: 1 is a circle, and the longer they are the hotter the summers and the colder the winters. Then how many asteroids there are, as a multiple of the normal number of meteors on its planets, and how fast time passes there, as a multiple of PACE. Last, how big a glacier has to be to come from another galaxy, in hexagons on each wing. New ones can only begin where this is 0."
+galaxy,GOLDEN,text,#ffd24a 1 1.1 1 1.25 1 1 5,"A steady golden sun. The same columns."
+galaxy,BLUE,text,#8fc8ff 0.65 1.25 0.8 1.5 2.5 1.5 12,"A fierce blue sun, which burns out early. The same columns."
+world,HEARTH,text,RED 1 0.81 1 0 20 0.3,"A gentle planet to begin on. Its galaxy, then a multiple of the number of rivals, the short axis of its orbit (1 is normal, and the shorter the nearer to its sun and the hotter), a multiple of the volcanoes, and the levels of its lowest ground (0 or more) and of its highest. The further apart these are the faster everything wears down. Magma can still build above the highest. Last, how aggressive its rivals are, from 0 to 1."
+world,HUSH,text,RED 0.35 1.05 0.5 0 20 0.2,"A cold and lonely planet far from its sun. The same columns."
+world,DRIFT,text,RED 0.75 0.93 1 0 60 0.4,"A cold planet of high mountains and long games. The same columns."
+world,WARREN,text,GOLDEN 1.75 0.92 0.7 0 20 0.6,"A crowded planet, a little warm. The same columns."
+world,FORGE,text,GOLDEN 0.75 0.82 2 0 45 0.5,A warm planet of volcanoes. The same columns.
+world,EMBER,text,GOLDEN 1.25 0.75 1.6 0 20 0.6,"A hot, restless planet. The same columns."
+world,ELDER,text,GOLDEN 1.75 1.05 1 0 40 0.7,"A mild planet, shared with many. The same columns."
+world,SPARK,text,BLUE 1 1.2 1 0 20 0.6,A restless planet that is neither hot nor cold. The same columns.
+world,ANVIL,text,BLUE 0.75 0.98 2 0 30 0.5,A hot planet of volcanoes. The same columns.
+world,TALON,text,BLUE 2 1.33 0.7 0 20 0.9,A planet full of rivals. The same columns.
+climate,LIFE,f32,200,How many planet minutes a sun lasts. All planets of a galaxy share it and end together.
+climate,COLD_START,f32,3.5,"Planet minutes of cold at the very start, so that a new glacier can move and grow."
+climate,GAP,pair,2 4,Planet minutes from one turning point of the heat to the next.
+climate,MILD_CHANCE,f32,0.33,How many turning points are mild rather than cold or hot.
+climate,HEATS,list,0.05 0.2 0.38 0.52 0.6 0.73,"Least and most heat at a cold turning point, a mild one and a hot one."
+climate,FREEZES,f32,0.35,The one freezing point. On the ground water and snow turn to ice below it. Glaciers melt and slow down once the planet is warmer.
+climate,BOILS,f32,0.8,"The one boiling point. On the ground rivers boil away above it, seas dry up and life dies back to desert. Glaciers melt fastest and go slowest once the planet is that hot."
+planet,LEVELS,f32,20,Levels between the lowest and the highest ground of a normal planet. Each world has its own. Neighbouring hexagons are never more than one level apart.
+planet,LEVEL_HEIGHT,f32,0.0053,Height of a level in planet radii: about a hexagon's width.
+planet,LAND_SCALE,f64,1.8,How finely continents vary. Higher means smaller ones.
+planet,HILLS,pair,7 0.35,"Hills: how closely they lie, and how high they are beside continents."
+planet,POLE_HEIGHT,f64,1.6,How far the land falls from the poles to the equator.
+planet,BASINS,usize,12,Hollows that rivers run down to and seas fill.
+planet,POLE_COLD,f32,0.44,"How much colder the poles are than the equator. Half of it is above the heat of the planet, and half below."
+planet,ALTITUDE_COLD,f32,0.01,How much colder each level of altitude is.
+planet,WEATHER,f32,0.06,"How much warmth differs from place to place, which gives snow ragged edges."
+planet,RIVER_LASTS,f32,1.2,Planet minutes that a river bed stays wet after water last ran down it.
+planet,DAMP_LASTS,f32,4,"Planet minutes that land stays damp once the water has gone, and that a dry river bed still freezes over."
+planet,DAMP_REACH,u8,14,"Life can grow this many hexagons from water in the best soil, and fewer in most."
+planet,DRYING,f32,0.3,"How fast a sea dries where it boils, in levels each turn for each unit of heat above that."
+planet,SNOWFALL,f32,0.03,Share of the water in the air that falls as deep snow each turn while the planet is cold.
+planet,FIRST_SNOW,usize,150,Drifts of deep snow that lie there from the start.
+planet,RIVER_ICE,f32,1,"Water in the ice sheet on each hexagon where a river froze, in levels. This is how a planet gains water as it ages."
+planet,SEA_MOST,f32,0.5,Share of the planet under water at which no new water comes from snow and frozen rivers any more. It gets less all the way there.
+planet,RIFT_OPENS,pair,0.055 0.012,"How likely a rift is to open each turn, on a young planet and later."
+planet,RIFT_REACH,pair,110 230,"How far a rift runs each way from where it began, in hexagons."
+planet,RIFT_LASTS,pair,5 9,Planet minutes that magma wells up along it.
+planet,RIFT_FLOW,f32,0.3,"Levels of magma that well up each turn, for each hexagon of its length and that of its branches."
+planet,GLOWS,f32,0.15,Planet minutes that magma glows before it sets.
+planet,RIVER_CUTS,f32,0.05,"How much a river wears down its bed each turn, in levels, never below the next hexagon downhill."
+planet,WASH,f32,0.015,"How much soil beside rivers and seas wears down each time damp land is worked out, in levels."
+planet,SOFT_REACH,f32,6,"How far beyond the ice or the water soil wears down too, in hexagons, and less the farther away. Rock only does right beside a glacier."
+planet,ICE_CUTS,f32,2,"How deep a glacier 1 wide cuts as it passes, in levels. One 4 wide cuts twice as deep, one 9 wide three times."
+planet,METEORS,pair,0.03 0.006,"How likely a meteor is to strike each turn, on a new planet and once it has calmed down."
+planet,CRATER,pair,5 24,Radius of the smallest and largest craters in hexagons. Large ones are much rarer.
+life,SPREADS,f32,0.25,"How likely damp bare ground is to sprout grass each time it is looked at, for each living neighbour."
+life,GROWS,list,0.12 0.09 0.15,"How likely grass, forest and farms are to reach the next stage each time they are looked at."
+life,CITY_SITES,f32,0.025,Share of hexagons on which a town can begin.
+rival,WARY,f32,100,"How far off rivals notice other glaciers and meteorites, in hexagons."
+rival,HUNTS_AT,f32,1,Rivals of this size hunt weaker glaciers. Until then they only hit others by chance.
+food,FRESH_SNOW,f32,0.045,Mass from each hexagon of fresh snow. It lies wherever it is cold and falls anew each cold spell.
+food,SNOW_WATER,f32,2,"Water in each hexagon of fresh snow, in hexagons one level deep. This is where all water comes from."
+food,ICE,f32,0.35,Mass from each hexagon of ice sheet or deep snow that holds water a level deep or more.
+food,FAST,f32,1.7,How many times faster a glacier goes after taking one kind of meteorite.
+food,FILLING,f32,60,"Width in hexagons at which a glacier gains only half of what it eats. At twice that it is a fifth, so none can swallow a planet."
+food,HERD,f32,1.5,Mass from each herd of animals.
+food,LIFE,list,0.05 0.12 0.28 5 6 8 12 1.5,"Mass from each hexagon of grass, forest, farm, town, city, metropolis, city of the future and mega-city. The last yields little, as its heat burns the ice."
+glacier,TOP_SPEED,f32,2,"Speed in the cold, in hexagons a game second."
+glacier,HEFT,f32,0.08,How much width slows a glacier: one 11 hexagons wide goes at 83% of the speed of one that is only a head.
+glacier,SWINGS,f32,2,"How fast the tip of the outer wing swings round when a glacier turns, as a multiple of its speed. It waits for it, and the longer the wing is the longer that takes."
+glacier,CREEP,f32,0.35,"Share of its speed that a glacier keeps in the greatest heat, so that it can still reach food."
+glacier,CLIMB_EFFECT,f32,0.5,How much each level of a climb slows a glacier.
+glacier,SEA_SPEED,f32,0.5,Speed kept in open water.
+glacier,WIDER,pair,6 1.9,"Mass at which a glacier gets its first hexagon on each wing, and how much harder each further one is: the second takes that times 2 to this power, the third times 3 to it, and so on without limit."
+glacier,MELTS,pair,0.08 1.7,"What a glacier loses each turn at the greatest heat, and less near the poles: a share of its mass, and as much besides whatever its size."
+glacier,THAWS,pair,0.03 4,"What thaws each turn at that heat of the ice that a glacier has left behind, the oldest first: a share of it, and as many hexagons besides."
+glacier,MAGMA_BURNS,f32,0.25,Mass lost on each hexagon of magma that a glacier crosses or that runs into it.
+glacier,SPRINGS,f32,12,The most rivers that spring from the ice that each glacier left.
+town,APART,f32,13,"Least distance between two towns, in hexagons."
+town,PEOPLE,list,0 12 50 100 125,"People that it takes to be a town, a city, a metropolis, a city of the future and a mega-city."
+town,FOOTPRINT,list,0 1.1 2.2 4.2 4.2,"How far each of those reaches from its middle, in hexagons. Magma takes them further, and a mega-city has no fixed shape."
+town,FORGES,f32,2.5,"How often each hexagon of a mega-city tries to pour magma onto the land beside it, each time it is looked at. The magma sets into more city."
+town,PORTAL_FROM,usize,500,Hexagons that a mega-city must have spread to for the end of it to open a portal.
+town,MEGA_MOST,usize,6000,The most hexagons that one mega-city spreads to by itself.
+town,HERD_SPACE,usize,150,Living hexagons that it takes for each herd.
+view,LOW,pair,0.9 0.1,"How low the camera stands behind a glacier that is only a head, for a fight, and behind one of the size GLOBE_AT, for an overview: 0 looks down on the land, and 1 along the ground."
+view,ANGLE,pair,80 50,"Degrees that the view spans from top to bottom, for the same two."
+view,GLOBE_AT,f32,50,"Size from which a glacier can look at the whole globe. Until then the limit rises slowly at first, and faster near the end."
+view,RIVAL,text,#c3aef0,Tint of their ice.
+view,STRONGER,text,#ff5a3c,Sign over a rival that is larger than the player.
+view,WEAKER,text,#6fe08a,Sign over one that is smaller.
+view,RELIEF,f32,0.68,"Heights are drawn at this share of life size, so mountains do not hide all that is behind them."
+view,PATH,text,#f0409a,"Unlike any ground, so that it shows in every climate."
+view,MOST_BUILDINGS,f32,900,"The most of each kind of building, animal, road and car drawn at once."
+view,ICE_DRAWN,usize,14000,"The most hexagons of ice drawn at once, nearest first."
+view,DEAD,text,#8794ab,"Tint of the ice that glaciers left behind, which feeds nobody."
+models,TOWN,text,#ffe09a #b8322d #fff0c9,Colours of the walls and roofs of a town.
+models,METROPOLIS,text,#c5daed #426080 #ecf6ff #ffb14d,"Colours of the towers of a metropolis, in turn."
+models,FUTURE,text,#f1fbff #22d8ec #a58aff #78c8ff,"Colours of a city of the future, in turn."
+models,MEGA,text,#2c2a44 #ff7a2f #57507a #7df0ff,"Colours of a mega-city: towers, the magma in them, lower blocks and lights."
+models,PORTAL,text,#b06bff #ffffff,Colours of an open portal.
+models,ANIMAL,text,#7a4a2a,Colour of the animals.
+models,ROAD,text,#5a5550,Colour of the roads.
+models,CAR,text,#e8412f #f5c542 #ffffff #3d8be0,"Colours of the cars, in turn."
+models,CITY,text,#fff0c4 #e94b35 #f5d49a #3e9bc8,"Colours of the buildings of a city, in turn."
+models,METEORITES,text,#ff9f24 #42c7ff #58efc1,"Colours of the rocks that meteors leave: those that make a glacier faster, those that make it wider, and those that let it see the whole globe for a while."
+models,STONE,text,#8f8a96,Colour of the standing stones on pentagons.
+covers,rock,text,#8d7a66 #c9bba6,"Colours on the lowest and on the highest ground, in the order of Cover in planet.rs."
+covers,snow,text,#dde8f0 #ffffff,Colours on the lowest and on the highest ground.
+covers,deep snow,text,#8cc8ec #a9d8f4,Colours on the lowest and on the highest ground.
+covers,ice sheet,text,#7cc6ea #a5dcf4,Colours on the lowest and on the highest ground.
+covers,sea,text,#2f8fd0 #55b2e4,Colours on the lowest and on the highest ground.
+covers,deep sea,text,#1b62a5 #2b7fc0,Colours on the lowest and on the highest ground.
+covers,river,text,#45b4ec #6fcbf5,Colours on the lowest and on the highest ground.
+covers,desert,text,#e3b565 #f0cf8e,Colours on the lowest and on the highest ground.
+covers,magma,text,#ff5a1f #ff8a3d,Colours on the lowest and on the highest ground.
+covers,basalt,text,#3b363b #857d80,Colours on the lowest and on the highest ground.
+covers,stone,text,#5d5866 #6d6878,Colours on the lowest and on the highest ground.
+covers,grass,text,#86bf55 #b5d88a,Colours on the lowest and on the highest ground.
+covers,forest,text,#2a7a3c #4a9a50,Colours on the lowest and on the highest ground.
+covers,farm,text,#e0c93a #f0dd6a,Colours on the lowest and on the highest ground.
+covers,town,text,#b87942 #e8ad63,Colours on the lowest and on the highest ground.
+covers,city,text,#a83f32 #d76545,Colours on the lowest and on the highest ground.
+covers,metropolis,text,#76808c #99a3af,Colours on the lowest and on the highest ground.
+covers,future city,text,#3d6f8f #5f93b0,Colours on the lowest and on the highest ground.
+covers,mega-city,text,#4b2f6b #7a4fa0,Colours on the lowest and on the highest ground.
+covers,glacier,text,#e4f2fb #ffffff,Colours on the lowest and on the highest ground.

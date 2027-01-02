@@ -1,0 +1,20 @@
+{
+  "name": "glacier-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "wasm": "PATH=\"$HOME/.cargo/bin:$PATH\" wasm-pack build ../sim --target web --out-dir ../web/pkg",
+    "check": "node check.mjs",
+    "dev": "npm run wasm && vite",
+    "build": "npm run wasm && tsc && vite build"
+  },
+  "dependencies": {
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.188.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "wasm-pack": "^0.15.2"
+  }
+}
